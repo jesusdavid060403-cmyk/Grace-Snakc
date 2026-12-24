@@ -2,19 +2,105 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GRACE Snacks</title>
-  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div id="app"></div>
-  <dialog id="dlg"></dialog>
-  <div id="toast" role="status" aria-live="polite"></div>
-  <script src="js/qr.js"></script>
-  <script src="js/ui.js"></script>
-  <script src="js/datos.js"></script>
-  <script src="js/client.js"></script>
-  <script src="js/admin.js"></script>
-  <script src="js/app.js"></script>
+
+  <script>
+    const $ = (sel, root = document) => root.querySelector(sel);
+    const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const money = cents => '$' + (Number(cents || 0) / 100).toFixed(2);
+    const norm = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+    function card(title, body) {
+      return `<section class="card">${title ? `<h3>${title}</h3>` : ''}${body}</section>`;
+    }
+
+    function btn(act, label, val = '', cls = '') {
+      return `<button type="button" class="btn ${cls}" data-act="${esc(act)}" data-val="${esc(val)}">${label}</button>`;
+    }
+
+    function table(headers, rows) {
+      const ths = headers.map(h => `<th>${h}</th>`).join('');
+      const trs = rows.length
+        ? rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')
+        : `<tr><td colspan="${headers.length}">Sin registros</td></tr>`;
+      return `<div class="table-wrap"><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+    }
+
+    function progress(s) {
+      if (!s.next) return '<small>Nivel máximo alcanzado</small>';
+      const span = Math.max(1, s.next.min - s.level.min);
+      const pct = Math.max(0, Math.min(100, Math.round(((s.spend - s.level.min) / span) * 100)));
+      return `<div class="progress"><div style="width:${pct}%"></div></div><small>${pct}% hacia ${esc(s.next.name)}</small>`;
+    }
+
+    function activity(s) {
+      const rows = (s.moves || []).slice(0, 8).map(m => [m.date, esc(m.reason), m.points]);
+      return card('Actividad', table(['Fecha', 'Motivo', 'Puntos'], rows));
+    }
+
+    function toast(msg) {
+      let el = $('#toast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'toast';
+        el.className = 'toast no-print';
+        document.body.appendChild(el);
+      }
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    function modal(title, fields, onSubmit) {
+      const prev = $('#modal-backdrop');
+      if (prev) prev.remove();
+      const backdrop = document.createElement('div');
+      backdrop.id = 'modal-backdrop';
+      backdrop.className = 'modal-backdrop no-print';
+      const inputs = fields.map(([name, label, val]) =>
+        `<label>${esc(label)}<input name="${esc(name)}" value="${esc(val ?? '')}" required></label>`
+      ).join('');
+      backdrop.innerHTML = `
+        <div class="modal-card" role="dialog" aria-modal="true">
+          <h3>${esc(title)}</h3>
+          <form id="modal-form">
+            ${inputs}
+            <div class="modal-actions">
+              <button type="button" class="btn s" id="modal-cancel">Cancelar</button>
+              <button type="submit" class="btn">Guardar</button>
+            </div>
+          </form>
+        </div>`;
+      document.body.appendChild(backdrop);
+
+      const close = () => backdrop.remove();
+      $('#modal-cancel', backdrop).onclick = close;
+      backdrop.onclick = e => { if (e.target === backdrop) close(); };
+      $('#modal-form', backdrop).onsubmit = async e => {
+        e.preventDefault();
+        const data = Object.fromEntries(new FormData(e.target).entries());
+        try {
+          await onSubmit(data);
+          close();
+        } catch (err) {
+          toast(err?.message || 'Error al guardar');
+        }
+      };
+    }
+  </script>
+
+  <script src="datos.js"></script>
+  <script src="qr.js"></script>
+  <script src="client.js"></script>
+  <script src="admin.js"></script>
+  <script src="ui.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>
