@@ -1,0 +1,161 @@
+const client = (() => {
+  const tabs = ['Inicio', 'Menú y Delivery', 'Mi tarjeta', 'Mis puntos', 'Mis niveles', 'Recompensas', 'Mi actividad', 'Mi perfil'];
+  const cart = new Map();
+  const clearCart = () => cart.clear();
+
+  const THEMES = [
+    ['classic', 'Clásico'], ['honey', 'Miel'], ['cacao', 'Cacao'], ['mint', 'Menta'],
+    ['berry', 'Frutos'], ['ocean', 'Océano'], ['sunset', 'Atardecer'], ['obsidian', 'Obsidiana']
+  ];
+  const PATTERNS = [['shine', 'Brillo'], ['dots', 'Puntos'], ['grid', 'Cuadrícula'], ['plain', 'Liso']];
+  const QR_COLORS = ['#271c17', '#c4552d', '#1c4d3e', '#52183b', '#103152', '#000000'];
+
+  const tourSteps = [
+    { tab: 'Inicio', selector: 'main', title: '¡Hola! Somos GRACE Snacks ✨', body: 'Qué alegría tenerte por aquí. Queremos que cada antojo se sienta especial.' },
+    { tab: 'Inicio', selector: '#cli-points', title: 'Tus puntos y tu avance', body: 'Suma puntos en caja y mira qué tan cerca estás del siguiente nivel.' },
+    { tab: 'Menú y Delivery', selector: '#cli-menu', title: 'Menú y Delivery', body: 'Arma tu pedido con + / -, escribe tu nombre y apellido y envía el resumen por WhatsApp.' },
+    { tab: 'Mi tarjeta', selector: '.pass', title: 'Tu tarjeta personalizable', body: 'Cambia tema, color del QR y acabado en vivo sin tocar tu QR oficial.' },
+    { tab: 'Recompensas', selector: 'main', title: 'Recompensas', body: 'Canjea tus puntos por galletas, combos o cajas disponibles.' }
+  ];
+
+  async function view(tab, redraw) {
+    const s = await api('home');
+    const activeTab = tabs.includes(tab) ? tab : 'Inicio';
+    const rewards = list => list.map(r => card(esc(r.name), `<p>${esc(r.info)}</p><p>${r.cost} pts · quedan ${r.stock}</p><button data-a="redeem" data-id="${r.id}" ${r.stock < 1 || s.balance < r.cost ? 'disabled' : ''}>Canjear</button>`)).join('') || '<p>Aún no hay recompensas.</p>';
+    const total = sign => s.moves.filter(m => m.points * sign > 0).reduce((a, m) => a + Math.abs(m.points), 0);
+
+    const cardHtml = () => {
+      const rankBadge = s.showRank
+        ? `<div class="rank-pill">Ranking: Top ${s.rank.topPct}% en ${esc(s.level.name)} (#${s.rank.pos} de ${s.rank.total})</div>`
+        : '<div class="rank-pill">Ranking oculto</div>';
+
+      const themeBtns = THEMES.map(([k, lbl]) => `<button type="button" class="swatch theme-${k} ${s.cardTheme === k ? 'active' : ''}" data-live-theme="${k}">${lbl}</button>`).join('');
+      const patBtns = PATTERNS.map(([k, lbl]) => `<button type="button" class="chip ${s.cardPattern === k ? 'active' : ''}" data-live-pat="${k}">${lbl}</button>`).join('');
+      const qrBtns = QR_COLORS.map(hex => `<button type="button" class="qr-dot ${s.qrColor === hex ? 'active' : ''}" style="background:${hex}" data-live-qr="${hex}" aria-label="Color QR ${hex}"></button>`).join('');
+
+      return `<section id="liveCard" class="card pass theme-${esc(s.cardTheme)} pat-${esc(s.cardPattern)}" style="--qr-ink:${esc(s.qrColor)}">
+        <h3>GRACE Snacks</h3>
+        <div class="qr-wrap">${qr(s.qr)}</div>
+        <h2>${esc(s.name)}</h2>
+        <small>Cuenta #${s.id}</small>
+        <div id="liveRank">${rankBadge}</div>
+      </section>` +
+      card('Editar tarjeta en vivo', `
+        <small><b>Tema</b></small>
+        <div class="swatch-grid">${themeBtns}</div>
+        <small><b>Color del QR</b></small>
+        <div class="qr-colors">${qrBtns}</div>
+        <small><b>Acabado / textura</b></small>
+        <div class="chip-row">${patBtns}</div>
+        <label class="check-row"><input type="checkbox" id="chkRank" ${s.showRank ? 'checked' : ''}> Mostrar mi ranking de nivel en la tarjeta</label>
+      `);
+    };
+
+    const menuHtml = () => {
+      const rows = (s.menu || []).map(item => {
+        const qty = cart.get(item.id) || 0;
+        return `<div class="menu-row"><div><b>${esc(item.name)}</b><br><small>${esc(item.desc)} · ${money(item.priceCents)}</small></div>
+          <div class="qty"><button type="button" class="s" data-a="qtyMinus" data-id="${item.id}">-</button><span>${qty}</span><button type="button" class="s" data-a="qtyPlus" data-id="${item.id}">+</button></div></div>`;
+      }).join('');
+      const totalCents = (s.menu || []).reduce((sum, item) => sum + (cart.get(item.id) || 0) * item.priceCents, 0);
+      const history = table(['Fecha', 'Detalle', 'Total', 'Estado'], (s.deliveries || []).map(d => [
+        d.date, esc(d.items.map(i => `${i.qty}x ${i.name}`).join(', ')), money(d.totalCents), d.status === 'sent' ? 'Enviado' : 'Pendiente'
+      ]));
+      return card('Menú GRACE Snacks', rows, 'cli-menu') +
+        card('Solicitar delivery', `<form id="deliveryForm">
+          <label>Nombre y apellido<input name="fullName" value="${esc(s.name)}" required></label>
+          <label>Dirección o referencia<input name="address" placeholder="Ej. Av. Principal, casa #12" required></label>
+          <label>Nota para el emprendedor (opcional)<textarea name="note" rows="2" placeholder="Sin maní, hora preferida..."></textarea></label>
+          <p>Subtotal estimado: <b>${money(totalCents)}</b></p>
+          <button type="submit">Registrar pedido y abrir WhatsApp</button>
+        </form>`) +
+        card('Mis solicitudes de delivery', history);
+    };
+
+    const pages = {
+      'Inicio': () => `<h2>Hola, ${esc(s.name)}</h2>` + card('Tus puntos', `<div class="big">${s.balance}</div>${progress(s)}`, 'cli-points') + s.promos.map(p => card('Promoción', esc(p.name))).join('') + rewards(s.rewards.slice(0, 2)),
+      'Menú y Delivery': menuHtml,
+      'Mi tarjeta': cardHtml,
+      'Mis puntos': () => card('Saldo', `<div class="big">${s.balance}</div><p>Sumados: ${total(1)} · Restados: ${total(-1)}</p>`) + card('Movimientos', table(['Fecha', 'Motivo', 'Puntos'], s.moves.map(m => [m.date, esc(m.reason), m.points]))),
+      'Mis niveles': () => card('Tu avance', progress(s)) + s.levels.map(l => card(esc(l.name), `<p>Desde ${money(l.min)} acumulados</p><p>${esc(l.perk)}</p>`)).join(''),
+      'Recompensas': () => rewards(s.rewards),
+      'Mi actividad': () => activity(s),
+      'Mi perfil': () => card(esc(s.name), `<p>Teléfono: ${esc(s.phone)}</p>` + btn('name', 'Cambiar nombre y apellido'))
+    };
+
+    return {
+      html: pages[activeTab](),
+      actions: {
+        qtyPlus: async id => { cart.set(id, (cart.get(id) || 0) + 1); await redraw(); },
+        qtyMinus: async id => { const next = Math.max(0, (cart.get(id) || 0) - 1); if (next) cart.set(id, next); else cart.delete(id); await redraw(); },
+        redeem: id => modal('¿Confirmar canje?', [], async () => { await api('redeem', { reward: id }); await redraw(); }),
+        name: () => modal('Nombre y apellido', [['name', 'Nombre y apellido', s.name]], async f => { await api('profile', f); await redraw(); })
+      },
+      bind: () => {
+        const cardEl = $('#liveCard');
+        if (cardEl) {
+          const save = async patch => { await api('cardPrefs', patch); };
+
+          document.querySelectorAll('[data-live-theme]').forEach(el => {
+            el.onclick = async () => {
+              const t = el.dataset.liveTheme;
+              THEMES.forEach(([k]) => cardEl.classList.remove('theme-' + k));
+              cardEl.classList.add('theme-' + t);
+              document.querySelectorAll('[data-live-theme]').forEach(x => x.classList.toggle('active', x === el));
+              await save({ cardTheme: t });
+            };
+          });
+
+          document.querySelectorAll('[data-live-pat]').forEach(el => {
+            el.onclick = async () => {
+              const p = el.dataset.livePat;
+              PATTERNS.forEach(([k]) => cardEl.classList.remove('pat-' + k));
+              cardEl.classList.add('pat-' + p);
+              document.querySelectorAll('[data-live-pat]').forEach(x => x.classList.toggle('active', x === el));
+              await save({ cardPattern: p });
+            };
+          });
+
+          document.querySelectorAll('[data-live-qr]').forEach(el => {
+            el.onclick = async () => {
+              const hex = el.dataset.liveQr;
+              cardEl.style.setProperty('--qr-ink', hex);
+              document.querySelectorAll('[data-live-qr]').forEach(x => x.classList.toggle('active', x === el));
+              await save({ qrColor: hex });
+            };
+          });
+
+          const chkRank = $('#chkRank');
+          if (chkRank) chkRank.onchange = async () => {
+            const show = chkRank.checked;
+            $('#liveRank').innerHTML = show
+              ? `<div class="rank-pill">Ranking: Top ${s.rank.topPct}% en ${esc(s.level.name)} (#${s.rank.pos} de ${s.rank.total})</div>`
+              : '<div class="rank-pill">Ranking oculto</div>';
+            await save({ showRank: show });
+          };
+        }
+
+        const f = $('#deliveryForm');
+        if (!f) return;
+        f.onsubmit = async e => {
+          e.preventDefault();
+          const sub = e.submitter;
+          if (sub) sub.disabled = true;
+          try {
+            const items = (s.menu || []).map(m => ({ id: m.id, name: m.name, priceCents: m.priceCents, qty: cart.get(m.id) || 0 })).filter(i => i.qty > 0);
+            const fd = new FormData(f);
+            const res = await api('delivery', { fullName: fd.get('fullName'), address: fd.get('address'), note: fd.get('note'), items });
+            cart.clear();
+            toast('Pedido registrado ✔');
+            window.open(res.waUrl, '_blank', 'noopener');
+            await redraw();
+          } catch (x) {
+            toast(x.message);
+            if (sub) sub.disabled = false;
+          }
+        };
+      }
+    };
+  }
+  return { tabs, view, clearCart, tourSteps };
+})();
