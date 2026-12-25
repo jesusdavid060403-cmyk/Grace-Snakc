@@ -60,7 +60,8 @@ async function api(action, payload = {}) {
         name: row.full_name,
         phone: row.phone,
         role: row.role,
-        points: row.points ?? 0
+        points: row.points ?? 0,
+        mustChangePassword: Boolean(row.must_change_password)
       };
       saveSession(userObj);
       return userObj;
@@ -113,6 +114,34 @@ async function api(action, payload = {}) {
       return { id: reqId };
     }
 
+    case 'listPasswordResetRequests': {
+      return await sbFrom(
+        'password_reset_requests?status=eq.pending&select=id,user_id,phone,status,created_at&order=created_at.desc'
+      );
+    }
+
+    case 'approvePasswordReset': {
+      if (!currentUser?.id) throw new Error('Inicia sesión como administrador');
+      const tempPass = await sbRpc('approve_password_reset', {
+        p_admin_id: currentUser.id,
+        p_request_id: payload.requestId,
+        p_temp_password: payload.tempPassword
+      });
+      return { tempPassword: tempPass };
+    }
+
+    case 'changePassword': {
+      if (!currentUser?.id) throw new Error('Inicia sesión para cambiar la contraseña');
+      await sbRpc('change_my_password', {
+        p_user_id: currentUser.id,
+        p_current_password: payload.currentPassword,
+        p_new_password: payload.newPassword
+      });
+      const updated = { ...currentUser, mustChangePassword: false };
+      saveSession(updated);
+      return { ok: true, user: updated };
+    }
+
     case 'createOrder': {
       if (!currentUser?.id) throw new Error('Inicia sesión para enviar el pedido');
       const settings = await api('getStoreSettings');
@@ -129,6 +158,10 @@ async function api(action, payload = {}) {
         }
       });
       return { order: rows[0], delivery_phone: targetPhone };
+    }
+
+    case 'devRoleSwitch': {
+      throw new Error('Modo prueba desactivado: inicia sesión con tu cuenta real.');
     }
 
     default:
