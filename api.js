@@ -95,9 +95,29 @@ async function api(action, payload = {}) {
       return { ok: true };
     }
 
+    case 'home': {
+      const settings = await api('getStoreSettings');
+      return {
+        user: currentUser,
+        businessName: settings.business_name || 'GRACE Snacks',
+        deliveryPhone: settings.delivery_phone || null,
+        alertsMuted: Boolean(settings.alerts_muted)
+      };
+    }
+
     case 'getStoreSettings': {
       const rows = await sbFrom('store_settings?id=eq.1&select=business_name,delivery_phone,alerts_muted');
       return rows[0] || { business_name: 'GRACE Snacks', delivery_phone: null, alerts_muted: false };
+    }
+
+    case 'toggleAlerts': {
+      const current = await api('getStoreSettings');
+      const nextMuted = !Boolean(current.alerts_muted);
+      const rows = await sbFrom('store_settings?id=eq.1', {
+        method: 'PATCH',
+        body: { alerts_muted: nextMuted }
+      });
+      return { alertsMuted: Boolean(rows[0]?.alerts_muted ?? nextMuted) };
     }
 
     case 'setDeliveryPhone': {
