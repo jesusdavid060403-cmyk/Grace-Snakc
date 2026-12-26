@@ -33,6 +33,7 @@ const admin = (() => {
     const activeTab = tabs.includes(tab) ? tab : 'Dashboard';
     const c = await api('config');
     const alerts = await api('alertsSummary');
+    const badges = alerts?.badges || {};
     const send = (name, body) => async f => { await api(name, { ...body, ...f }); await redraw(); };
     const fields = (labels, item) => Object.entries(labels).map(([k, l]) => [k, l, item[k]]);
     const edit = (kind, title, labels, item) => modal(title, fields(labels, item), send(kind, { id: item.id }));
@@ -41,11 +42,11 @@ const admin = (() => {
       open: async id => { selected = id; await redraw(); },
       back: async () => { selected = null; await redraw(); },
       printPdf: () => { window.print(); },
-      level: id => edit('level', 'Nivel', { name: 'Nombre', min: 'Desde (centavos)', perk: 'Beneficio' }, c.levels.find(x => x.id == id)),
+      level: id => edit('level', 'Nivel', { name: 'Nombre', min: 'Desde (centavos)', perk: 'Beneficio' }, (c.levels || []).find(x => x.id == id) || { name: '', min: 0, perk: '' }),
       rate: () => modal('Puntos por $1', [['rate', 'Puntos', c.rate]], send('rate')),
-      reward: id => edit('reward', 'Recompensa', { name: 'Nombre', info: 'Descripción', cost: 'Puntos', stock: 'Disponibles', active: 'Activa (1 sí, 0 no)' }, c.rewards.find(x => x.id == id) || { active: 1 }),
+      reward: id => edit('reward', 'Recompensa', { name: 'Nombre', info: 'Descripción', cost: 'Puntos', stock: 'Disponibles', active: 'Activa (1 sí, 0 no)' }, (c.rewards || []).find(x => x.id == id) || { active: 1 }),
       toggleReward: async id => { await api('toggleReward', { id }); toast('Estado de recompensa actualizado ✔'); await redraw(); },
-      promo: id => edit('promo', 'Promoción', { name: 'Nombre', kind: 'multiplier o bonus', value: 'Valor', start: 'Desde (AAAA-MM-DD)', finish: 'Hasta (AAAA-MM-DD)', active: 'Activa (1 sí, 0 no)' }, c.promos.find(x => x.id == id) || { kind: 'multiplier', value: 2, active: 1 }),
+      promo: id => edit('promo', 'Promoción', { name: 'Nombre', kind: 'multiplier o bonus', value: 'Valor', start: 'Desde (AAAA-MM-DD)', finish: 'Hasta (AAAA-MM-DD)', active: 'Activa (1 sí, 0 no)' }, (c.promos || []).find(x => x.id == id) || { kind: 'multiplier', value: 2, active: 1 }),
       togglePromo: async id => { await api('togglePromo', { id }); toast('Estado de promoción actualizado ✔'); await redraw(); },
       resetTemplate: async () => { await api('resetCampaignTemplate'); toast('Mensaje predeterminado restaurado ✔'); await redraw(); },
       enqueueToday: async () => {
@@ -73,26 +74,26 @@ const admin = (() => {
       empty: () => modal('Se borrarán TODOS los clientes y registros', [], async () => { await api('reset', { demo: false }); location.reload(); })
     };
 
-    const pendingDel = alerts.badges.Deliveries?.count || 0;
-    const banner = !alerts.muted && (pendingDel || alerts.campaignDue)
+    const pendingDel = badges.Deliveries?.count || 0;
+    const banner = !alerts?.muted && (pendingDel || alerts?.campaignDue)
       ? `<div class="alert-banner no-print"><div><b>Avisos del negocio:</b> ${[
           pendingDel ? `${pendingDel} delivery(s) pendiente(s)` : '',
-          alerts.campaignDue ? 'Hoy toca recordatorio de quincena/fin de mes' : ''
+          alerts?.campaignDue ? 'Hoy toca recordatorio de quincena/fin de mes' : ''
         ].filter(Boolean).join(' · ')}</div>${btn('tab', pendingDel ? 'Ver Deliveries' : 'Ver Campañas', pendingDel ? 'Deliveries' : 'Campañas', 's')}</div>`
       : '';
 
     let html;
     if (activeTab === 'Dashboard') {
       const d = await api('dashboard');
-      const f = d.finance;
-      const clientTable = table(['Cliente', 'Compras ($)', 'Puntos actuales'], f.clientBreakdown.map(x => [esc(x.name), money(x.spendCents), x.points]));
+      const f = d.finance || { revenueCents: 0, liabilityCents: 0, clientBreakdown: [] };
+      const clientTable = table(['Cliente', 'Compras ($)', 'Puntos actuales'], (f.clientBreakdown || []).map(x => [esc(x.name), money(x.spendCents), x.points]));
       html = banner +
-        `<div class="grid">${Object.entries(d.stats).map(([k, v]) => card(k, `<div class="big">${v}</div>`)).join('')}</div>` +
-        `<div class="stats-split">${card('Caja vs. puntos pendientes', donutSvg(f.revenueCents, f.liabilityCents))}${card('Puntos por cliente vs. compras', clientTable)}</div>` +
-        card('Actividad reciente', table(['Fecha', 'Cliente', 'Motivo', 'Puntos'], d.activity.map(m => [m.date, esc(m.name), esc(m.reason), m.points])));
+        `<div class="grid">${Object.entries(d.stats || {}).map(([k, v]) => card(k, `<div class="big">${v}</div>`)).join('')}</div>` +
+        `<div class="stats-split">${card('Caja vs. puntos pendientes', donutSvg(f.revenueCents || 0, f.liabilityCents || 0))}${card('Puntos por cliente vs. compras', clientTable)}</div>` +
+        card('Actividad reciente', table(['Fecha', 'Cliente', 'Motivo', 'Puntos'], (d.activity || []).map(m => [m.date, esc(m.name), esc(m.reason), m.points])));
     } else if (activeTab === 'Reportes') {
       const d = await api('dashboard');
-      const rows = d.salesReport.map(x => [`#${x.id}`, x.date, esc(x.client), money(x.cents), x.points, x.status]);
+      const rows = (d.salesReport || []).map(x => [`#${x.id}`, x.date, esc(x.client), money(x.cents), x.points, x.status]);
       html = card('Reporte de ventas realizadas (PDF)', `<p class="no-print">Usa el botón para guardar o imprimir este reporte en PDF.</p>` +
         `<div class="no-print">${btn('printPdf', 'Imprimir / Guardar PDF')}</div>` +
         table(['Venta', 'Fecha', 'Cliente', 'Importe', 'Puntos', 'Estado'], rows));
@@ -100,17 +101,17 @@ const admin = (() => {
       const s = await api('client', { id: selected });
       html = btn('back', '← Volver', '', 's') +
         card(esc(s.name), `<p>${esc(s.phone)}</p><div class="big">${s.balance} pts</div>${progress(s)}<p>${btn('buy', 'Registrar compra')}${btn('bonus', 'Bonificar', '', 's')}${btn('pass', 'Restablecer contraseña', '', 's')}</p>`) +
-        card('Canjear', c.rewards.filter(r => r.active && r.stock > 0).map(r => btn('give', `${esc(r.name)} (${r.cost})`, r.id, 's')).join('')) +
-        card('Anular compra', s.purchases.filter(p => !p.voided).map(p => btn('void', `#${p.id} · ${money(p.cents)}`, p.id, 's')).join('') || 'Nada que anular') +
+        card('Canjear', (c.rewards || []).filter(r => r.active && r.stock > 0).map(r => btn('give', `${esc(r.name)} (${r.cost})`, r.id, 's')).join('')) +
+        card('Anular compra', (s.purchases || []).filter(p => !p.voided).map(p => btn('void', `#${p.id} · ${money(p.cents)}`, p.id, 's')).join('') || 'Nada que anular') +
         activity(s);
     } else if (activeTab === 'Clientes') {
       const list = await api('clients', { q: query });
       html = `<form id="search" class="card"><input name="q" value="${esc(query)}" placeholder="Nombre (sin acentos), teléfono o QR"><button>Buscar</button></form>` +
-        card('Clientes', table(['Nombre', 'Teléfono', ''], list.map(u => [esc(u.name), u.phone, btn('open', 'Abrir', u.id)])));
+        card('Clientes', table(['Nombre', 'Teléfono', ''], (list || []).map(u => [esc(u.name), u.phone, btn('open', 'Abrir', u.id)])));
     } else if (activeTab === 'Deliveries') {
       const d = await api('dashboard');
       const rows = (d.deliveries || []).map(x => [
-        x.date, esc(x.customerName), esc(x.phone), esc(x.items.map(i => `${i.qty}x ${i.name}`).join(', ')), esc(x.address),
+        x.date, esc(x.customerName), esc(x.phone), esc((x.items || []).map(i => `${i.qty}x ${i.name}`).join(', ')), esc(x.address),
         x.status === 'sent' ? 'Enviado' : btn('sent', 'Marcar enviado', x.id, 's')
       ]);
       html = card('Solicitudes de delivery', table(['Fecha', 'Cliente', 'Teléfono', 'Pedido', 'Referencia', 'Estado'], rows));
@@ -147,7 +148,7 @@ const admin = (() => {
         table(['ID', 'Cliente', 'Teléfono', 'Estado', 'Acción'], outboxRows)
       );
 
-      const batchRows = b.eligible.map(x => [
+      const batchRows = (b.eligible || []).map(x => [
         esc(x.name),
         `${esc(x.level)} · ${x.balance} pts`,
         `${esc(x.queueStatus)} · <a class="btn s" href="${x.waUrl}" target="_blank" rel="noopener">WhatsApp</a>`
@@ -156,25 +157,29 @@ const admin = (() => {
       html = cfgForm + queueCard + card('Clientes elegibles hoy', table(['Cliente', 'Nivel / Saldo', 'Cola / Enlace'], batchRows));
     } else if (activeTab === 'Niveles') {
       html = btn('rate', `${c.rate} puntos por $1 · cambiar`) +
-        c.levels.map(l => card(esc(l.name), `<p>Desde ${money(l.min)} · ${esc(l.perk)}</p>` + btn('level', 'Editar', l.id, 's'))).join('');
+        (c.levels || []).map(l => card(esc(l.name), `<p>Desde ${money(l.min)} · ${esc(l.perk)}</p>` + btn('level', 'Editar', l.id, 's'))).join('');
     } else if (activeTab === 'Recompensas') {
       html = btn('reward', '+ Nueva') +
-        card('Catálogo', table(['Nombre', 'Puntos', 'Stock', 'Estado', 'Acciones'], c.rewards.map(r => [
+        card('Catálogo', table(['Nombre', 'Puntos', 'Stock', 'Estado', 'Acciones'], (c.rewards || []).map(r => [
           esc(r.name), r.cost, r.stock, r.active ? 'Activa' : 'Pausada',
           btn('reward', 'Editar', r.id, 's') + btn('toggleReward', r.active ? 'Quitar' : 'Poner', r.id, 's')
         ])));
     } else if (activeTab === 'Promociones') {
       html = btn('promo', '+ Nueva') +
-        card('Promociones', table(['Nombre', 'Tipo', 'Vigencia', 'Estado', 'Acciones'], c.promos.map(p => [
+        card('Promociones', table(['Nombre', 'Tipo', 'Vigencia', 'Estado', 'Acciones'], (c.promos || []).map(p => [
           esc(p.name), `${p.kind} ${p.value}`, `${p.start} a ${p.finish}`, p.active ? 'Activa' : 'Pausada',
           btn('promo', 'Editar', p.id, 's') + btn('togglePromo', p.active ? 'Quitar' : 'Poner', p.id, 's')
         ])));
     } else {
-      html = card('Datos', btn('demo', 'Restaurar demo') + btn('empty', 'Comenzar vacío', '', 's'));
+      html = card('Teléfono de delivery (WhatsApp)', `<form id="deliveryPhoneForm">
+        <label>Número internacional (sin + ni espacios)<input name="delivery_phone" value="${esc(c.deliveryPhone || c.delivery_phone || '')}" placeholder="Ej. 584120614939"></label>
+        <button type="submit">Guardar teléfono</button>
+      </form>`) +
+        card('Datos', btn('demo', 'Restaurar demo') + btn('empty', 'Comenzar vacío', '', 's'));
     }
 
     return {
-      html, actions, badges: alerts.badges, alertsMuted: alerts.muted,
+      html, actions, badges, alertsMuted: alerts?.muted,
       bind: () => {
         const f = $('#search');
         if (f) f.onsubmit = async e => { e.preventDefault(); query = f.elements.q.value.trim(); await redraw(); };
@@ -186,8 +191,18 @@ const admin = (() => {
           toast('Campaña guardada ✔');
           await redraw();
         };
+        const df = $('#deliveryPhoneForm');
+        if (df) df.onsubmit = async e => {
+          e.preventDefault();
+          const phone = String(new FormData(df).get('delivery_phone') || '').replace(/\D/g, '');
+          await api('config', { delivery_phone: phone });
+          toast('Teléfono de delivery guardado ✔');
+          await redraw();
+        };
       }
     };
   }
   return { tabs, view, clear, tourSteps };
 })();
+
+window.admin = admin;
