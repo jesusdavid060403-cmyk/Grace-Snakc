@@ -175,13 +175,23 @@ async function api(action, payload = {}) {
 
       const resetsCount = Array.isArray(pendingResets) ? pendingResets.length : 0;
       const ordersCount = Array.isArray(pendingOrders) ? pendingOrders.length : 0;
+      const emptyBucket = { count: 0, alert: false, items: [] };
 
       return {
         pendingResets: resetsCount,
         pendingOrders: ordersCount,
         total: resetsCount + ordersCount,
         resets: pendingResets,
-        orders: pendingOrders
+        orders: pendingOrders,
+        Deliveries: { count: ordersCount, alert: ordersCount > 0, items: pendingOrders },
+        deliveries: { count: ordersCount, alert: ordersCount > 0, items: pendingOrders },
+        Resets: { count: resetsCount, alert: resetsCount > 0, items: pendingResets },
+        resetsBadge: { count: resetsCount, alert: resetsCount > 0 },
+        Dashboard: emptyBucket,
+        Clientes: emptyBucket,
+        Recompensas: emptyBucket,
+        Promos: emptyBucket,
+        Configuración: emptyBucket
       };
     }
 
@@ -194,12 +204,14 @@ async function api(action, payload = {}) {
         businessName: settings.business_name || 'GRACE Snacks',
         deliveryPhone: settings.delivery_phone || null,
         alertsMuted: Boolean(settings.alerts_muted),
-        alerts
+        alerts,
+        badges: alerts
       };
     }
 
     case 'home': {
       const settings = await api('getStoreSettings');
+      const alerts = await api('alertsSummary');
 
       let menu = DEFAULT_MENU;
       try {
@@ -243,6 +255,8 @@ async function api(action, payload = {}) {
         deliveryPhone: settings.delivery_phone || null,
         storePhone: settings.delivery_phone || null,
         alertsMuted: Boolean(settings.alerts_muted),
+        alerts,
+        badges: alerts,
         menu,
         deliveries,
         rewards: [],
