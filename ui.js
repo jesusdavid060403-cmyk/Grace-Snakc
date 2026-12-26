@@ -32,7 +32,7 @@ const progress = s => {
 
 function modal(title, fields, ok) {
   const d = $('#dlg');
-  d.innerHTML = `<form><h3>${title}</h3>${fields.map(([k, label, v]) => `<label>${label}<input name="${k}" value="${esc(v)}" ${k === 'password' || k.toLowerCase().includes('pass') ? 'type="password"' : ''} required></label>`).join('')}<button>Confirmar</button><button type="button" class="s">Cancelar</button></form>`;
+  d.innerHTML = `<form><h3>${title}</h3>${fields.map(([k, label, v]) => `<label>${label}<input name="${k}" value="${esc(v)}" ${k === 'password' || k.toLowerCase().includes('pass') || k.toLowerCase().includes('code') ? 'type="password"' : ''} required></label>`).join('')}<button>Confirmar</button><button type="button" class="s">Cancelar</button></form>`;
   d.querySelector('.s').onclick = () => d.close();
   d.querySelector('form').onsubmit = async e => {
     e.preventDefault();
@@ -129,19 +129,44 @@ async function startTour(steps, onStepEnter) {
   await renderStep();
 }
 
-let user = null, tab = '', actions = {}, registering = false, busy = false, tourRunning = false;
+const graceState = {
+  user: null,
+  tab: '',
+  actions: {},
+  registering: false,
+  busy: false,
+  tourRunning: false
+};
+
 const head = right => `<header><span><b>GRACE</b> Snacks</span><div class="head-actions">${right}</div></header>`;
 
 function openForgotPasswordModal(defaultPhone = '') {
   stopTour();
-  modal('Recuperar contraseña', [
-    ['phone', 'Teléfono registrado (ej. 04121234567)', defaultPhone]
-  ], async f => {
-    const phone = String(f.phone || '').trim();
-    if (!phone) throw new Error('Ingresa un teléfono válido');
-    await api('requestPasswordReset', { phone });
-    toast('Solicitud enviada. Espera que el admin apruebe tu clave temporal.');
-  });
+  const d = $('#dlg');
+  d.innerHTML = `<form id="reset-code-form">
+    <h3>Crear nueva contraseña</h3>
+    <label>Teléfono registrado<input name="phone" type="tel" value="${esc(defaultPhone)}" required></label>
+    <label>Código de recuperación<input name="recoveryCode" type="password" required minlength="4"></label>
+    <label>Nueva contraseña (mínimo 8)<input name="newPassword" type="password" required minlength="8"></label>
+    <button type="submit">Guardar nueva contraseña</button>
+    <button type="button" class="s" id="cancel-reset">Cancelar</button>
+  </form>`;
+  d.querySelector('#cancel-reset').onclick = () => d.close();
+  d.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const b = e.submitter;
+    if (b) b.disabled = true;
+    const data = Object.fromEntries(new FormData(e.target));
+    try {
+      await api('resetPasswordWithCode', data);
+      d.close();
+      toast('Contraseña actualizada. Ya puedes iniciar sesión.');
+    } catch (x) {
+      toast(x.message);
+      if (b) b.disabled = false;
+    }
+  };
+  d.showModal();
 }
 
 function openForceChangePasswordModal() {
@@ -161,7 +186,7 @@ function openForceChangePasswordModal() {
     const data = Object.fromEntries(new FormData(e.target));
     try {
       const res = await api('changePassword', data);
-      user = res.user || { ...user, mustChangePassword: false };
+      graceState.user = res.user || { ...graceState.user, mustChangePassword: false };
       d.close();
       toast('Contraseña actualizada ✔');
       await draw(false);
@@ -173,101 +198,50 @@ function openForceChangePasswordModal() {
   d.showModal();
 }
 
-async function openResetRequestsModal() {
-  stopTour();
-  const d = $('#dlg');
-  d.innerHTML = `<div class="modal-card">
-    <h3>Solicitudes de contraseña</h3>
-    <div id="reset-requests-list"><p>Cargando solicitudes...</p></div>
-    <button type="button" class="s" id="close-reset-dlg">Cerrar</button>
-  </div>`;
-  d.querySelector('#close-reset-dlg').onclick = () => d.close();
-  d.showModal();
-
-  const listEl = d.querySelector('#reset-requests-list');
-  const load = async () => {
-    try {
-      const rows = await api('listPasswordResetRequests');
-      if (!Array.isArray(rows) || !rows.length) {
-        listEl.innerHTML = '<p>No hay solicitudes pendientes.</p>';
-        return;
-      }
-      listEl.innerHTML = rows.map(r => `
-        <div class="reset-row" data-id="${esc(r.id)}" style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
-          <span><b>${esc(r.phone)}</b></span>
-          <input type="text" class="temp-pass" placeholder="Clave temporal (mín. 6)" minlength="6" style="flex:1;min-width:140px;">
-          <button type="button" class="btn-approve" data-req="${esc(r.id)}">Aprobar</button>
-        </div>
-      `).join('');
-
-      listEl.querySelectorAll('.btn-approve').forEach(btnEl => {
-        btnEl.onclick = async () => {
-          const rowEl = btnEl.closest('.reset-row');
-          const tempPassword = rowEl.querySelector('.temp-pass').value.trim();
-          if (tempPassword.length < 6) {
-            toast('Escribe una clave temporal de al menos 6 caracteres.');
-            return;
-          }
-          btnEl.disabled = true;
-          try {
-            const res = await api('approvePasswordReset', {
-              requestId: btnEl.dataset.req,
-              tempPassword
-            });
-            if (navigator.clipboard?.writeText) {
-              navigator.clipboard.writeText(res.tempPassword).catch(() => {});
-            }
-            toast(`Aprobada. Clave temporal: ${res.tempPassword}`);
-            await load();
-          } catch (x) {
-            toast(x.message);
-            btnEl.disabled = false;
-          }
-        };
-      });
-    } catch (x) {
-      listEl.innerHTML = `<p>Error: ${esc(x.message)}</p>`;
-    }
-  };
-  await load();
-}
-
 async function runRoleTour(area, currentUser) {
   const key = `grace-tour-seen-${currentUser.role}-${currentUser.id}`;
-  if (tourRunning || sessionStorage.getItem(key)) return;
+  if (graceState.tourRunning || sessionStorage.getItem(key)) return;
   sessionStorage.setItem(key, '1');
-  tourRunning = true;
+  graceState.tourRunning = true;
   try {
     await startTour(area.tourSteps || [], async step => {
-      if (step.tab && step.tab !== tab) { tab = step.tab; admin.clear?.(); await draw(true); }
+      if (step.tab && step.tab !== graceState.tab) {
+        graceState.tab = step.tab;
+        admin.clear?.();
+        await draw(true);
+      }
     });
-  } finally { tourRunning = false; }
+  } finally { graceState.tourRunning = false; }
 }
 
 async function draw(fromTour = false) {
-  if (!fromTour) { stopTour(); tourRunning = false; }
+  if (!fromTour) { stopTour(); graceState.tourRunning = false; }
   const app = $('#app');
-  if (!user) {
-    app.innerHTML = head('') + `<main><form id="auth" class="card"><h2>${registering ? 'Crea tu cuenta' : 'Ingresar'}</h2>
-      ${registering ? '<input name="name" placeholder="Nombre y apellido" required>' : ''}
+  const currentUser = graceState.user;
+
+  if (!currentUser) {
+    app.innerHTML = head('') + `<main><form id="auth" class="card"><h2>${graceState.registering ? 'Crea tu cuenta' : 'Ingresar'}</h2>
+      ${graceState.registering ? '<input name="name" placeholder="Nombre y apellido" required>' : ''}
       <input name="phone" type="tel" placeholder="Teléfono (04121234567)" required>
       <input name="password" type="password" placeholder="Contraseña (mínimo 8)" required minlength="8">
-      <button>${registering ? 'Registrarme' : 'Entrar'}</button>
-      ${btn('toggle', registering ? 'Ya tengo cuenta' : 'Quiero registrarme', '', 's')}
-      <p><button type="button" class="link-btn" data-a="forgotPassword">¿Olvidaste tu contraseña? Solicitar recuperación</button></p></form></main>`;
-    actions = {
-      toggle: () => { registering = !registering; draw(); },
+      <button>${graceState.registering ? 'Registrarme' : 'Entrar'}</button>
+      ${btn('toggle', graceState.registering ? 'Ya tengo cuenta' : 'Quiero registrarme', '', 's')}
+      <p><button type="button" class="link-btn" data-a="forgotPassword">¿Olvidaste tu contraseña? Crear nueva</button></p></form></main>`;
+
+    graceState.actions = {
+      toggle: () => { graceState.registering = !graceState.registering; draw(); },
       forgotPassword: () => openForgotPasswordModal($('#auth input[name="phone"]')?.value || '')
     };
+
     $('#auth').onsubmit = async e => {
       e.preventDefault();
       const sub = e.submitter;
       if (sub) sub.disabled = true;
       try {
-        user = await api(registering ? 'register' : 'login', Object.fromEntries(new FormData(e.target)));
-        tab = user.role === 'admin' ? 'Dashboard' : 'Inicio';
+        graceState.user = await api(graceState.registering ? 'register' : 'login', Object.fromEntries(new FormData(e.target)));
+        graceState.tab = graceState.user.role === 'admin' ? 'Dashboard' : 'Inicio';
         await draw(false);
-        if (user.mustChangePassword) openForceChangePasswordModal();
+        if (graceState.user.mustChangePassword) openForceChangePasswordModal();
       } catch (x) {
         toast(x.message);
         if (sub) sub.disabled = false;
@@ -276,55 +250,62 @@ async function draw(fromTour = false) {
     return;
   }
 
-  const area = user.role === 'admin' ? admin : client;
-  const v = await area.view(tab, () => draw(fromTour));
+  const area = currentUser.role === 'admin' ? admin : client;
+  const v = await area.view(graceState.tab, () => draw(fromTour));
   const badges = v.badges || {};
   const muted = Boolean(v.alertsMuted);
 
   const navHtml = area.tabs.map(t => {
     const b = !muted && badges[t];
     const pill = b ? `<span class="nav-badge ${b.alert ? 'alert' : ''}">${esc(b.count)}</span>` : '';
-    return `<button class="${t === tab ? 'on' : 's'}" data-a="tab" data-id="${t}">${t}${pill}</button>`;
+    return `<button class="${t === graceState.tab ? 'on' : 's'}" data-a="tab" data-id="${t}">${t}${pill}</button>`;
   }).join('');
 
-  const muteBtn = user.role === 'admin'
-    ? btn('resetRequests', 'Solicitudes de clave', '', 's') + btn('toggleAlerts', muted ? 'Activar alertas' : 'Silenciar alertas', '', 's')
+  const muteBtn = currentUser.role === 'admin'
+    ? btn('toggleAlerts', muted ? 'Activar alertas' : 'Silenciar alertas', '', 's')
     : '';
-  app.className = user.role;
+  app.className = currentUser.role;
   app.innerHTML = head(muteBtn + btn('logout', 'Salir', '', 's')) + `<nav>${navHtml}</nav><main>${v.html}</main>`;
 
-  actions = {
+  graceState.actions = {
     ...v.actions,
-    resetRequests: () => openResetRequestsModal(),
-    toggleAlerts: async () => { const r = await api('toggleAlerts'); toast(r.alertsMuted ? 'Alertas silenciadas' : 'Alertas activadas'); await draw(true); },
-    tab: async t => { tab = t; admin.clear?.(); await draw(false); },
+    toggleAlerts: async () => {
+      const r = await api('toggleAlerts');
+      toast(r.alertsMuted ? 'Alertas silenciadas' : 'Alertas activadas');
+      await draw(true);
+    },
+    tab: async t => { graceState.tab = t; admin.clear?.(); await draw(false); },
     logout: async () => { client.clearCart?.(); await api('logout'); location.reload(); }
   };
   v.bind?.();
 
-  if (user.mustChangePassword) {
+  if (currentUser.mustChangePassword) {
     openForceChangePasswordModal();
     return;
   }
 
-  if (!fromTour) queueMicrotask(() => runRoleTour(area, user));
+  if (!fromTour) queueMicrotask(() => runRoleTour(area, currentUser));
 }
 
 async function start() {
-  try { user = await api('me'); tab = user.role === 'admin' ? 'Dashboard' : 'Inicio'; }
-  catch { user = null; }
+  try {
+    graceState.user = await api('me');
+    graceState.tab = graceState.user.role === 'admin' ? 'Dashboard' : 'Inicio';
+  } catch {
+    graceState.user = null;
+  }
   await draw(false);
 }
 
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]');
-  if (!b || busy) return;
+  if (!b || graceState.busy) return;
   e.preventDefault();
-  busy = true;
+  graceState.busy = true;
   b.disabled = true;
-  try { await actions[b.dataset.a]?.(b.dataset.id); }
+  try { await graceState.actions[b.dataset.a]?.(b.dataset.id); }
   catch (x) { toast(x.message); }
-  finally { busy = false; b.disabled = false; }
+  finally { graceState.busy = false; b.disabled = false; }
 });
 
 window.addEventListener('error', e => {
