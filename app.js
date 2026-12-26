@@ -47,7 +47,7 @@
         <input name="phone" type="tel" required placeholder="04121234567">
       </label>
       <label>Código de recuperación
-        <input name="recoveryCode" type="text" required minlength="4" placeholder="Tu código">
+        <input name="recoveryCode" type="text" required minlength="4" placeholder="Tu código configurado">
       </label>
       <label>Nueva contraseña (mínimo 8)
         <input name="newPassword" type="password" required minlength="8">
@@ -92,7 +92,8 @@
       await window.startTour(area.tourSteps || [], async step => {
         if (step.tab && step.tab !== currentTab) {
           currentTab = step.tab;
-          window.admin?.clear?.();
+          const adminArea = window.admin || (typeof admin !== 'undefined' ? admin : null);
+          adminArea?.clear?.();
           await draw(true);
         }
       });
@@ -151,7 +152,10 @@
       return;
     }
 
-    const area = currentUser.role === 'admin' ? window.admin : window.client;
+    const clientArea = window.client || (typeof client !== 'undefined' ? client : null);
+    const adminArea = window.admin || (typeof admin !== 'undefined' ? admin : null);
+    const area = currentUser.role === 'admin' ? adminArea : clientArea;
+
     if (!area || typeof area.view !== 'function') {
       app.innerHTML = `<main class="card"><h3>Error al cargar</h3><p>Vista no disponible.</p></main>`;
       return;
@@ -190,12 +194,12 @@
       },
       tab: async t => {
         currentTab = t;
-        window.admin?.clear?.();
+        adminArea?.clear?.();
         await draw(false);
       },
       logout: async () => {
-        window.client?.clearCart?.();
-        window.admin?.clear?.();
+        clientArea?.clearCart?.();
+        adminArea?.clear?.();
         await api('logout');
         currentUser = null;
         currentTab = '';
