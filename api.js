@@ -2,6 +2,13 @@ const SUPABASE_URL = 'https://biksrualnwjhntzeyfvk.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_Gl3BcvT1vcHVGWcceHmYqQ_3KucTxOU';
 const SESSION_KEY = 'grace_session_user';
 
+const DEFAULT_MENU = [
+  { id: 'cookie-clasica', name: 'Galleta Clásica con Chispas', desc: 'Suave por dentro, bordes dorados', priceCents: 250 },
+  { id: 'cookie-doble-choco', name: 'Doble Chocolate', desc: 'Cacao intenso y trozos de chocolate', priceCents: 300 },
+  { id: 'combo-pareja', name: 'Combo 2 Galletas', desc: 'Ideal para compartir', priceCents: 450 },
+  { id: 'caja-6', name: 'Caja x6 Snacks', desc: 'Surtido de la casa', priceCents: 1200 }
+];
+
 let currentUser = null;
 try {
   currentUser = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
@@ -13,6 +20,15 @@ function saveSession(u) {
   currentUser = u;
   if (u) sessionStorage.setItem(SESSION_KEY, JSON.stringify(u));
   else sessionStorage.removeItem(SESSION_KEY);
+}
+
+function normalizePhone(p) {
+  return String(p || '').replace(/\D/g, '');
+}
+
+function buildWaUrl(phone, text) {
+  const clean = normalizePhone(phone) || '584120000000';
+  return `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
 }
 
 async function sbRpc(fn, params = {}) {
@@ -95,19 +111,102 @@ async function api(action, payload = {}) {
       return { ok: true };
     }
 
-    case 'home': {
-      const settings = await api('getStoreSettings');
-      return {
-        user: currentUser,
-        businessName: settings.business_name || 'GRACE Snacks',
-        deliveryPhone: settings.delivery_phone || null,
-        alertsMuted: Boolean(settings.alerts_muted)
-      };
-    }
-
     case 'getStoreSettings': {
       const rows = await sbFrom('store_settings?id=eq.1&select=business_name,delivery_phone,alerts_muted');
       return rows[0] || { business_name: 'GRACE Snacks', delivery_phone: null, alerts_muted: false };
+    }
+
+    case 'config': {
+      const current = await api('getStoreSettings');
+      const patch = {};
+      if (typeof payload.delivery_phone === 'string') {
+        patch.delivery_phone = payload.delivery_phone.trim() || null;
+      }
+      if (typeof payload.deliveryPhone === 'string') {
+        patch.delivery_phone = payload.deliveryPhone.trim() || null;
+      }
+      if (typeof payload.business_name === 'string' && payload.business_name.trim()) {
+        patch.business_name = payload.business_name.trim();
+      }
+      if (typeof payload.alerts_muted === 'boolean') {
+        patch.alerts_muted = payload.alerts_muted;
+      }
+
+      if (Object.keys(patch).length > 0) {
+        if (currentUser?.id && patch.delivery_phone !== undefined && Object.keys(patch).length === 1) {
+          try {
+            await sbRpc('set_delivery_phone', {
+              p_admin_id: currentUser.id,
+              p_phone: patch.delivery_phone ?? ''
+            });
+          } catch {
+            await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: patch });
+          }
+        } else {
+          await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: patch });
+        }
+      }
+
+      const updated = await api('getStoreSettings');
+      return {
+        businessName: updated.business_name || 'GRACE Snacks',
+        deliveryPhone: updated.delivery_phone || null,
+        alertsMuted: Boolean(updated.alerts_muted)
+      };
+    }
+
+    case 'home': {
+      const settings = await api('getStoreSettings');
+
+      let menu = DEFAULT_MENU;
+      try {
+        const prodRows = await sbFrom('products?select=*&limit=50');
+        if (Array.isArray(prodRows) && prodRows.length > 0) {
+          menu = prodRows.map((p, idx) => ({
+            id: p.id ?? `prod-${idx}`,
+            name: p.name || p.title || 'Producto',
+            desc: p.description || p.desc || '',
+            priceCents: Number(p.price_cents ?? p.priceCents ?? 0)
+          }));
+        }
+      } catch {
+        menu = DEFAULT_MENU;
+      }
+
+      let deliveries = [];
+      if (currentUser?.id) {
+        try {
+          const ordRows = await sbFrom(`orders?user_id=eq.${encodeURIComponent(currentUser.id)}&select=*&order=created_at.desc&limit=20`);
+          if (Array.isArray(ordRows)) {
+            deliveries = ordRows.map(o => ({
+              date: (o.created_at || '').slice(0, 10) || 'Hoy',
+              items: Array.isArray(o.items) ? o.items : [],
+              totalCents: Number(o.total_cents ?? 0),
+              status: o.status === 'sent_to_whatsapp' ? 'sent' : (o.status || 'pending')
+            }));
+          }
+        } catch {
+          deliveries = [];
+        }
+      }
+
+      return {
+        user: currentUser,
+        id: currentUser?.id ?? '',
+        name: currentUser?.name || '',
+        phone: currentUser?.phone || '',
+        balance: Number(currentUser?.points ?? 0),
+        businessName: settings.business_name || 'GRACE Snacks',
+        deliveryPhone: settings.delivery_phone || null,
+        storePhone: settings.delivery_phone || null,
+        alertsMuted: Boolean(settings.alerts_muted),
+        menu,
+        deliveries,
+        rewards: [],
+        promos: [],
+        levels: [],
+        moves: []
+      };
     }
 
     case 'toggleAlerts': {
@@ -132,6 +231,20 @@ async function api(action, payload = {}) {
     case 'requestPasswordReset': {
       const reqId = await sbRpc('request_password_reset', { p_phone: payload.phone });
       return { id: reqId };
+    }
+
+    case 'resetPasswordWithCode': {
+      try {
+        const ok = await sbRpc('reset_password_with_code', {
+          p_phone: payload.phone,
+          p_recovery_code: payload.recoveryCode,
+          p_new_password: payload.newPassword
+        });
+        return { ok: Boolean(ok) };
+      } catch {
+        await sbRpc('request_password_reset', { p_phone: payload.phone });
+        throw new Error('Solicitud registrada. Aún no está activo el RPC reset_password_with_code en Supabase.');
+      }
     }
 
     case 'listPasswordResetRequests': {
@@ -162,22 +275,49 @@ async function api(action, payload = {}) {
       return { ok: true, user: updated };
     }
 
+    case 'delivery':
     case 'createOrder': {
       if (!currentUser?.id) throw new Error('Inicia sesión para enviar el pedido');
       const settings = await api('getStoreSettings');
       const targetPhone = settings.delivery_phone || null;
-      const rows = await sbFrom('orders', {
-        method: 'POST',
-        body: {
-          user_id: currentUser.id,
-          items: payload.items || [],
-          total_cents: Number(payload.total_cents || 0),
-          target_phone: targetPhone,
-          delivery_mode: targetPhone ? 'whatsapp_assisted' : 'fallback_selector',
-          status: 'sent_to_whatsapp'
-        }
-      });
-      return { order: rows[0], delivery_phone: targetPhone };
+      const items = payload.items || [];
+      const totalCents = Number(
+        payload.total_cents ??
+        items.reduce((acc, i) => acc + Number(i.qty || 0) * Number(i.priceCents ?? i.price_cents ?? 0), 0)
+      );
+
+      let orderRow = null;
+      try {
+        const rows = await sbFrom('orders', {
+          method: 'POST',
+          body: {
+            user_id: currentUser.id,
+            items,
+            total_cents: totalCents,
+            target_phone: targetPhone,
+            delivery_mode: targetPhone ? 'whatsapp_assisted' : 'fallback_selector',
+            status: 'sent_to_whatsapp'
+          }
+        });
+        orderRow = rows[0] || null;
+      } catch {
+        orderRow = null;
+      }
+
+      const lines = items.map(i => `• ${i.qty}x ${i.name}`).join('\n');
+      const text = [
+        `Hola ${settings.business_name || 'GRACE Snacks'}, soy ${payload.fullName || currentUser.name || 'Cliente'}.`,
+        lines ? `Pedido:\n${lines}` : '',
+        `Total: $${(totalCents / 100).toFixed(2)}`,
+        payload.address ? `Dirección: ${payload.address}` : '',
+        payload.note ? `Nota: ${payload.note}` : ''
+      ].filter(Boolean).join('\n');
+
+      return {
+        order: orderRow,
+        delivery_phone: targetPhone,
+        waUrl: buildWaUrl(targetPhone, text)
+      };
     }
 
     case 'devRoleSwitch': {
