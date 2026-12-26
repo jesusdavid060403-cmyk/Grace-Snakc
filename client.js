@@ -3,6 +3,15 @@ const client = (() => {
   const cart = new Map();
   const clearCart = () => cart.clear();
 
+  const FALLBACK_MENU = [
+    { id: 'cookie-clasica', name: 'Galleta Clásica con Chispas', desc: 'Suave por dentro, bordes dorados', priceCents: 250 },
+    { id: 'cookie-doble-choco', name: 'Doble Chocolate', desc: 'Cacao intenso y trozos de chocolate', priceCents: 300 },
+    { id: 'combo-pareja', name: 'Combo 2 Galletas', desc: 'Ideal para compartir', priceCents: 450 },
+    { id: 'caja-6', name: 'Caja x6 Snacks', desc: 'Surtido de la casa', priceCents: 1200 }
+  ];
+
+  const FALLBACK_WA_PHONE = '584120000000'; // Reemplaza con tu número internacional sin + ni espacios
+
   const THEMES = [
     ['classic', 'Clásico'], ['honey', 'Miel'], ['cacao', 'Cacao'], ['mint', 'Menta'],
     ['berry', 'Frutos'], ['ocean', 'Océano'], ['sunset', 'Atardecer'], ['obsidian', 'Obsidiana']
@@ -18,6 +27,11 @@ const client = (() => {
     { tab: 'Recompensas', selector: 'main', title: 'Recompensas', body: 'Canjea tus puntos por galletas, combos o cajas disponibles.' }
   ];
 
+  function buildWhatsAppUrl(phone, text) {
+    const cleanPhone = String(phone || FALLBACK_WA_PHONE).replace(/\D/g, '');
+    return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
+  }
+
   async function view(tab, redraw) {
     const s = await api('home');
     const activeTab = tabs.includes(tab) ? tab : 'Inicio';
@@ -26,13 +40,15 @@ const client = (() => {
     const promosList = Array.isArray(s?.promos) ? s.promos : [];
     const levelsList = Array.isArray(s?.levels) ? s.levels : [];
     const movesList = Array.isArray(s?.moves) ? s.moves : [];
-    const menuList = Array.isArray(s?.menu) ? s.menu : [];
+    const apiMenu = Array.isArray(s?.menu) ? s.menu : [];
+    const menuList = apiMenu.length ? apiMenu : FALLBACK_MENU;
     const deliveriesList = Array.isArray(s?.deliveries) ? s.deliveries : [];
     const rank = s?.rank || { topPct: 100, pos: 1, total: 1 };
     const level = s?.level || { name: 'Semilla', perk: 'Acumula puntos', min: 0 };
     const balance = Number(s?.balance ?? 0);
     const displayName = s?.name || s?.user?.name || 'Cliente';
     const displayPhone = s?.phone || s?.user?.phone || '';
+    const storePhone = s?.storePhone || s?.adminPhone || s?.whatsapp || FALLBACK_WA_PHONE;
 
     const rewards = list => list.map(r => card(
       esc(r.name),
@@ -71,14 +87,19 @@ const client = (() => {
     const menuHtml = () => {
       const rows = menuList.map(item => {
         const qty = cart.get(item.id) || 0;
-        return `<div class="menu-row"><div><b>${esc(item.name)}</b><br><small>${esc(item.desc)} · ${money(item.priceCents)}</small></div>
+        const priceCents = Number(item.priceCents ?? item.price_cents ?? 0);
+        return `<div class="menu-row"><div><b>${esc(item.name)}</b><br><small>${esc(item.desc || '')} · ${money(priceCents)}</small></div>
           <div class="qty"><button type="button" class="s" data-a="qtyMinus" data-id="${item.id}">-</button><span>${qty}</span><button type="button" class="s" data-a="qtyPlus" data-id="${item.id}">+</button></div></div>`;
       }).join('');
-      const totalCents = menuList.reduce((sum, item) => sum + (cart.get(item.id) || 0) * item.priceCents, 0);
+      const totalCents = menuList.reduce((sum, item) => {
+        const priceCents = Number(item.priceCents ?? item.price_cents ?? 0);
+        return sum + (cart.get(item.id) || 0) * priceCents;
+      }, 0);
       const history = table(['Fecha', 'Detalle', 'Total', 'Estado'], deliveriesList.map(d => [
         d.date, esc((d.items || []).map(i => `${i.qty}x ${i.name}`).join(', ')), money(d.totalCents), d.status === 'sent' ? 'Enviado' : 'Pendiente'
       ]));
-      return card('Menú GRACE Snacks', rows, 'cli-menu') +
+      const noteEmpty = apiMenu.length ? '' : '<p><small>Mostrando menú base de respaldo (sin productos en Supabase).</small></p>';
+      return card('Menú GRACE Snacks', noteEmpty + rows, 'cli-menu') +
         card('Solicitar delivery', `<form id="deliveryForm">
           <label>Nombre y apellido<input name="fullName" value="${esc(displayName)}" required></label>
           <label>Dirección o referencia<input name="address" placeholder="Ej. Av. Principal, casa #12" required></label>
@@ -172,12 +193,33 @@ const client = (() => {
           const sub = e.submitter;
           if (sub) sub.disabled = true;
           try {
-            const items = menuList.map(m => ({ id: m.id, name: m.name, priceCents: m.priceCents, qty: cart.get(m.id) || 0 })).filter(i => i.qty > 0);
+            const items = menuList.map(m => ({
+              id: m.id,
+              name: m.name,
+              priceCents: Number(m.priceCents ?? m.price_cents ?? 0),
+              qty: cart.get(m.id) || 0
+            })).filter(i => i.qty > 0);
+            if (!items.length) throw new Error('Agrega al menos un producto con +');
+
             const fd = new FormData(f);
-            const res = await api('delivery', { fullName: fd.get('fullName'), address: fd.get('address'), note: fd.get('note'), items });
+            const fullName = String(fd.get('fullName') || '').trim();
+            const address = String(fd.get('address') || '').trim();
+            const note = String(fd.get('note') || '').trim();
+
+            let waUrl = '';
+            try {
+              const res = await api('delivery', { fullName, address, note, items });
+              waUrl = res?.waUrl || '';
+            } catch (apiErr) {
+              // Si el RPC de delivery aún no existe en Supabase, igual armamos el resumen de WhatsApp
+              const lines = items.map(i => `• ${i.qty}x ${i.name} (${money(i.qty * i.priceCents)})`).join('\n');
+              const sum = items.reduce((a, i) => a + i.qty * i.priceCents, 0);
+              waUrl = buildWhatsAppUrl(storePhone, `Hola GRACE Snacks, soy ${fullName}.\nPedido:\n${lines}\nTotal: ${money(sum)}\nDirección: ${address}${note ? `\nNota: ${note}` : ''}`);
+            }
+
             cart.clear();
-            toast('Pedido registrado ✔');
-            window.open(res.waUrl, '_blank', 'noopener');
+            toast('Pedido listo ✔');
+            if (waUrl) window.open(waUrl, '_blank', 'noopener');
             await redraw();
           } catch (x) {
             toast(x.message);
