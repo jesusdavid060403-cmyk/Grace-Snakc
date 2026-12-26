@@ -1,6 +1,7 @@
 const SUPABASE_URL = 'https://biksrualnwjhntzeyfvk.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_Gl3BcvT1vcHVGWcceHmYqQ_3KucTxOU';
 const SESSION_KEY = 'grace_session_user';
+const FALLBACK_WA_PHONE = '584120614939';
 
 const DEFAULT_MENU = [
   { id: 'cookie-clasica', name: 'Galleta Clásica con Chispas', desc: 'Suave por dentro, bordes dorados', priceCents: 250 },
@@ -35,7 +36,7 @@ function normalizePhone(p) {
 }
 
 function buildWaUrl(phone, text) {
-  const clean = normalizePhone(phone) || '584120000000';
+  const clean = normalizePhone(phone) || FALLBACK_WA_PHONE;
   return `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
 }
 
@@ -130,12 +131,13 @@ async function api(action, payload = {}) {
 
     case 'getStoreSettings': {
       const rows = await safeSelect(
-        'store_settings?id=eq.1&select=business_name,delivery_phone,alerts_muted,points_per_dollar,campaign_enabled,campaign_cadence,campaign_days,campaign_template',
+        'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar',
         []
       );
       return rows[0] || {
+        id: 1,
         business_name: 'GRACE Snacks',
-        delivery_phone: '',
+        delivery_phone: FALLBACK_WA_PHONE,
         alerts_muted: false,
         points_per_dollar: 10
       };
@@ -143,10 +145,18 @@ async function api(action, payload = {}) {
 
     case 'config': {
       const patch = {};
-      if (typeof payload.delivery_phone === 'string') patch.delivery_phone = normalizePhone(payload.delivery_phone) || null;
-      if (typeof payload.deliveryPhone === 'string') patch.delivery_phone = normalizePhone(payload.deliveryPhone) || null;
-      if (typeof payload.business_name === 'string' && payload.business_name.trim()) patch.business_name = payload.business_name.trim();
-      if (typeof payload.alerts_muted === 'boolean') patch.alerts_muted = payload.alerts_muted;
+      if (typeof payload.delivery_phone === 'string') {
+        patch.delivery_phone = normalizePhone(payload.delivery_phone) || null;
+      }
+      if (typeof payload.deliveryPhone === 'string') {
+        patch.delivery_phone = normalizePhone(payload.deliveryPhone) || null;
+      }
+      if (typeof payload.business_name === 'string' && payload.business_name.trim()) {
+        patch.business_name = payload.business_name.trim();
+      }
+      if (typeof payload.alerts_muted === 'boolean') {
+        patch.alerts_muted = payload.alerts_muted;
+      }
 
       if (Object.keys(patch).length > 0) {
         if (currentUser?.id && patch.delivery_phone !== undefined && Object.keys(patch).length === 1) {
@@ -161,39 +171,23 @@ async function api(action, payload = {}) {
       }
 
       const fresh = await api('getStoreSettings');
-      const rewards = await safeSelect('rewards?select=*', []);
-      const promos = await safeSelect('promotions?select=*', []);
+      const phone = normalizePhone(fresh.delivery_phone) || FALLBACK_WA_PHONE;
 
       return {
         businessName: fresh.business_name || 'GRACE Snacks',
-        deliveryPhone: fresh.delivery_phone || '',
+        deliveryPhone: phone,
         alertsMuted: Boolean(fresh.alerts_muted),
         rate: Number(fresh.points_per_dollar ?? 10),
         levels: DEFAULT_LEVELS,
-        rewards: rewards.map((r, i) => ({
-          id: r.id ?? i + 1,
-          name: r.name || 'Recompensa',
-          info: r.description || r.info || '',
-          cost: Number(r.cost ?? r.points ?? 0),
-          stock: Number(r.stock ?? 0),
-          active: r.active === false || r.active === 0 ? 0 : 1
-        })),
-        promos: promos.map((p, i) => ({
-          id: p.id ?? i + 1,
-          name: p.name || 'Promoción',
-          kind: p.kind || 'multiplier',
-          value: p.value ?? 2,
-          start: p.start_date || p.start || '',
-          finish: p.end_date || p.finish || '',
-          active: p.active === false || p.active === 0 ? 0 : 1
-        }))
+        rewards: [],
+        promos: []
       };
     }
 
     case 'alertsSummary': {
       const settings = await api('getStoreSettings');
-      const pendingOrders = await safeSelect('orders?status=eq.pending&select=id,status,created_at&order=created_at.desc', []);
-      const pendingResets = await safeSelect('password_reset_requests?status=eq.pending&select=id,phone,created_at&order=created_at.desc', []);
+      const pendingOrders = await safeSelect('orders?status=eq.pending&select=id,status&limit=50', []);
+      const pendingResets = await safeSelect('password_reset_requests?status=eq.pending&select=id,phone&limit=50', []);
 
       const ordersCount = pendingOrders.length;
       const resetsCount = pendingResets.length;
@@ -220,9 +214,9 @@ async function api(action, payload = {}) {
     }
 
     case 'dashboard': {
-      const users = await safeSelect('users?select=id,full_name,phone,role,points,spend_cents', []);
-      const orders = await safeSelect('orders?select=*&order=created_at.desc&limit=50', []);
-      const moves = await safeSelect('point_moves?select=*&order=created_at.desc&limit=30', []);
+      const users = await safeSelect('users?select=id,full_name,phone,role,points,spend_cents&limit=100', []);
+      const orders = await safeSelect('orders?select=*&limit=50', []);
+      const moves = await safeSelect('point_moves?select=*&limit=30', []);
 
       const totalRevenueCents = users.reduce((s, u) => s + Number(u.spend_cents || 0), 0);
       const totalPoints = users.reduce((s, u) => s + Number(u.points || 0), 0);
@@ -267,7 +261,7 @@ async function api(action, payload = {}) {
 
     case 'clients': {
       const q = String(payload.q || '').trim().toLowerCase();
-      const users = await safeSelect('users?select=id,full_name,phone,role,points,spend_cents&order=created_at.desc&limit=100', []);
+      const users = await safeSelect('users?select=id,full_name,phone,role,points,spend_cents&limit=100', []);
       const filtered = q
         ? users.filter(u =>
             String(u.full_name || '').toLowerCase().includes(q) ||
@@ -293,19 +287,16 @@ async function api(action, payload = {}) {
     }
 
     case 'campaignBatch': {
-      const settings = await api('getStoreSettings');
-      const resets = await safeSelect('password_reset_requests?status=eq.pending&select=*&order=created_at.desc', []);
+      const resets = await safeSelect('password_reset_requests?status=eq.pending&select=*&limit=50', []);
       const todayDom = new Date().getDate();
-      const days = Array.isArray(settings.campaign_days) && settings.campaign_days.length
-        ? settings.campaign_days
-        : [14, 28];
+      const days = [14, 28];
 
       return {
         campaign: {
-          enabled: settings.campaign_enabled !== false,
-          cadence: settings.campaign_cadence || 'biweekly',
+          enabled: false,
+          cadence: 'biweekly',
           days,
-          template: settings.campaign_template || DEFAULT_TEMPLATE,
+          template: DEFAULT_TEMPLATE,
           defaultTemplate: DEFAULT_TEMPLATE
         },
         todayDom,
@@ -323,30 +314,9 @@ async function api(action, payload = {}) {
       };
     }
 
-    case 'saveCampaign': {
-      const days = String(payload.days || '14,28')
-        .split(',')
-        .map(n => Number(n.trim()))
-        .filter(n => Number.isInteger(n) && n >= 1 && n <= 31);
-      await sbFrom('store_settings?id=eq.1', {
-        method: 'PATCH',
-        body: {
-          campaign_enabled: String(payload.enabled) === '1' || payload.enabled === true,
-          campaign_cadence: payload.cadence || 'biweekly',
-          campaign_days: days.length ? days : [14, 28],
-          campaign_template: payload.template || DEFAULT_TEMPLATE
-        }
-      });
+    case 'saveCampaign':
+    case 'resetCampaignTemplate':
       return { ok: true };
-    }
-
-    case 'resetCampaignTemplate': {
-      await sbFrom('store_settings?id=eq.1', {
-        method: 'PATCH',
-        body: { campaign_template: DEFAULT_TEMPLATE }
-      });
-      return { ok: true };
-    }
 
     case 'enqueueCampaignToday':
       return { added: 0, todayDom: new Date().getDate(), isScheduledDay: false };
@@ -368,6 +338,7 @@ async function api(action, payload = {}) {
     case 'home': {
       const settings = await api('getStoreSettings');
       const alerts = await api('alertsSummary');
+      const phone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
       const prodRows = await safeSelect('products?select=*&limit=50', []);
       const menu = prodRows.length
         ? prodRows.map((p, idx) => ({
@@ -380,7 +351,7 @@ async function api(action, payload = {}) {
 
       let deliveries = [];
       if (currentUser?.id) {
-        const ordRows = await safeSelect(`orders?user_id=eq.${encodeURIComponent(currentUser.id)}&select=*&order=created_at.desc&limit=20`, []);
+        const ordRows = await safeSelect(`orders?user_id=eq.${encodeURIComponent(currentUser.id)}&select=*&limit=20`, []);
         deliveries = ordRows.map(o => ({
           date: (o.created_at || '').slice(0, 10) || 'Hoy',
           items: Array.isArray(o.items) ? o.items : [],
@@ -396,8 +367,8 @@ async function api(action, payload = {}) {
         phone: currentUser?.phone || '',
         balance: Number(currentUser?.points ?? 0),
         businessName: settings.business_name || 'GRACE Snacks',
-        deliveryPhone: settings.delivery_phone || '',
-        storePhone: settings.delivery_phone || '',
+        deliveryPhone: phone,
+        storePhone: phone,
         alertsMuted: Boolean(settings.alerts_muted),
         alerts,
         badges: alerts.badges,
@@ -450,7 +421,7 @@ async function api(action, payload = {}) {
 
     case 'listPasswordResetRequests': {
       return await safeSelect(
-        'password_reset_requests?status=eq.pending&select=id,user_id,phone,status,created_at&order=created_at.desc',
+        'password_reset_requests?status=eq.pending&select=id,user_id,phone,status&limit=50',
         []
       );
     }
@@ -481,7 +452,7 @@ async function api(action, payload = {}) {
     case 'createOrder': {
       if (!currentUser?.id) throw new Error('Inicia sesión para enviar el pedido');
       const settings = await api('getStoreSettings');
-      const targetPhone = settings.delivery_phone || '';
+      const targetPhone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
       const items = payload.items || [];
       const totalCents = Number(
         payload.total_cents ??
@@ -500,7 +471,7 @@ async function api(action, payload = {}) {
             items,
             total_cents: totalCents,
             target_phone: targetPhone,
-            delivery_mode: targetPhone ? 'whatsapp_assisted' : 'fallback_selector',
+            delivery_mode: 'whatsapp_assisted',
             status: 'pending'
           }
         });
