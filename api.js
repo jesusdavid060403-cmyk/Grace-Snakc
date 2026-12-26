@@ -117,7 +117,6 @@ async function api(action, payload = {}) {
     }
 
     case 'config': {
-      const current = await api('getStoreSettings');
       const patch = {};
       if (typeof payload.delivery_phone === 'string') {
         patch.delivery_phone = payload.delivery_phone.trim() || null;
@@ -152,6 +151,50 @@ async function api(action, payload = {}) {
         businessName: updated.business_name || 'GRACE Snacks',
         deliveryPhone: updated.delivery_phone || null,
         alertsMuted: Boolean(updated.alerts_muted)
+      };
+    }
+
+    case 'alertsSummary': {
+      let pendingResets = [];
+      try {
+        pendingResets = await sbFrom(
+          'password_reset_requests?status=eq.pending&select=id,phone,created_at&order=created_at.desc'
+        );
+      } catch {
+        pendingResets = [];
+      }
+
+      let pendingOrders = [];
+      try {
+        pendingOrders = await sbFrom(
+          'orders?status=eq.pending&select=id,status,created_at&order=created_at.desc'
+        );
+      } catch {
+        pendingOrders = [];
+      }
+
+      const resetsCount = Array.isArray(pendingResets) ? pendingResets.length : 0;
+      const ordersCount = Array.isArray(pendingOrders) ? pendingOrders.length : 0;
+
+      return {
+        pendingResets: resetsCount,
+        pendingOrders: ordersCount,
+        total: resetsCount + ordersCount,
+        resets: pendingResets,
+        orders: pendingOrders
+      };
+    }
+
+    case 'adminHome':
+    case 'dashboard': {
+      const settings = await api('getStoreSettings');
+      const alerts = await api('alertsSummary');
+      return {
+        user: currentUser,
+        businessName: settings.business_name || 'GRACE Snacks',
+        deliveryPhone: settings.delivery_phone || null,
+        alertsMuted: Boolean(settings.alerts_muted),
+        alerts
       };
     }
 
