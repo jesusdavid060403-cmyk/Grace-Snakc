@@ -21,19 +21,33 @@ const client = (() => {
   async function view(tab, redraw) {
     const s = await api('home');
     const activeTab = tabs.includes(tab) ? tab : 'Inicio';
-    const rewards = list => list.map(r => card(esc(r.name), `<p>${esc(r.info)}</p><p>${r.cost} pts · quedan ${r.stock}</p><button data-a="redeem" data-id="${r.id}" ${r.stock < 1 || s.balance < r.cost ? 'disabled' : ''}>Canjear</button>`)).join('') || '<p>Aún no hay recompensas.</p>';
-    const total = sign => s.moves.filter(m => m.points * sign > 0).reduce((a, m) => a + Math.abs(m.points), 0);
+    const rewardsList = Array.isArray(s?.rewards) ? s.rewards : [];
+    const promosList = Array.isArray(s?.promos) ? s.promos : [];
+    const levelsList = Array.isArray(s?.levels) ? s.levels : [];
+    const movesList = Array.isArray(s?.moves) ? s.moves : [];
+    const menuList = Array.isArray(s?.menu) ? s.menu : [];
+    const deliveriesList = Array.isArray(s?.deliveries) ? s.deliveries : [];
+    const rank = s?.rank || { topPct: 100, pos: 1, total: 1 };
+    const level = s?.level || { name: 'Semilla', perk: 'Acumula puntos', min: 0 };
+    const balance = Number(s?.balance ?? 0);
+
+    const rewards = list => list.map(r => card(
+      esc(r.name),
+      `<p>${esc(r.info)}</p><p>${r.cost} pts · quedan ${r.stock}</p><button data-a="redeem" data-id="${r.id}" ${r.stock < 1 || balance < r.cost ? 'disabled' : ''}>Canjear</button>`
+    )).join('') || '<p>Aún no hay recompensas.</p>';
+
+    const total = sign => movesList.filter(m => m.points * sign > 0).reduce((a, m) => a + Math.abs(m.points), 0);
 
     const cardHtml = () => {
       const rankBadge = s.showRank
-        ? `<div class="rank-pill">Ranking: Top ${s.rank.topPct}% en ${esc(s.level.name)} (#${s.rank.pos} de ${s.rank.total})</div>`
+        ? `<div class="rank-pill">Ranking: Top ${rank.topPct}% en ${esc(level.name)} (#${rank.pos} de ${rank.total})</div>`
         : '<div class="rank-pill">Ranking oculto</div>';
 
       const themeBtns = THEMES.map(([k, lbl]) => `<button type="button" class="swatch theme-${k} ${s.cardTheme === k ? 'active' : ''}" data-live-theme="${k}">${lbl}</button>`).join('');
       const patBtns = PATTERNS.map(([k, lbl]) => `<button type="button" class="chip ${s.cardPattern === k ? 'active' : ''}" data-live-pat="${k}">${lbl}</button>`).join('');
       const qrBtns = QR_COLORS.map(hex => `<button type="button" class="qr-dot ${s.qrColor === hex ? 'active' : ''}" style="background:${hex}" data-live-qr="${hex}" aria-label="Color QR ${hex}"></button>`).join('');
 
-      return `<section id="liveCard" class="card pass theme-${esc(s.cardTheme)} pat-${esc(s.cardPattern)}" style="--qr-ink:${esc(s.qrColor)}">
+      return `<section id="liveCard" class="card pass theme-${esc(s.cardTheme || 'classic')} pat-${esc(s.cardPattern || 'shine')}" style="--qr-ink:${esc(s.qrColor || '#271c17')}">
         <h3>GRACE Snacks</h3>
         <div class="qr-wrap">${qr(s.qr)}</div>
         <h2>${esc(s.name)}</h2>
@@ -52,14 +66,14 @@ const client = (() => {
     };
 
     const menuHtml = () => {
-      const rows = (s.menu || []).map(item => {
+      const rows = menuList.map(item => {
         const qty = cart.get(item.id) || 0;
         return `<div class="menu-row"><div><b>${esc(item.name)}</b><br><small>${esc(item.desc)} · ${money(item.priceCents)}</small></div>
           <div class="qty"><button type="button" class="s" data-a="qtyMinus" data-id="${item.id}">-</button><span>${qty}</span><button type="button" class="s" data-a="qtyPlus" data-id="${item.id}">+</button></div></div>`;
       }).join('');
-      const totalCents = (s.menu || []).reduce((sum, item) => sum + (cart.get(item.id) || 0) * item.priceCents, 0);
-      const history = table(['Fecha', 'Detalle', 'Total', 'Estado'], (s.deliveries || []).map(d => [
-        d.date, esc(d.items.map(i => `${i.qty}x ${i.name}`).join(', ')), money(d.totalCents), d.status === 'sent' ? 'Enviado' : 'Pendiente'
+      const totalCents = menuList.reduce((sum, item) => sum + (cart.get(item.id) || 0) * item.priceCents, 0);
+      const history = table(['Fecha', 'Detalle', 'Total', 'Estado'], deliveriesList.map(d => [
+        d.date, esc((d.items || []).map(i => `${i.qty}x ${i.name}`).join(', ')), money(d.totalCents), d.status === 'sent' ? 'Enviado' : 'Pendiente'
       ]));
       return card('Menú GRACE Snacks', rows, 'cli-menu') +
         card('Solicitar delivery', `<form id="deliveryForm">
@@ -73,12 +87,12 @@ const client = (() => {
     };
 
     const pages = {
-      'Inicio': () => `<h2>Hola, ${esc(s.name)}</h2>` + card('Tus puntos', `<div class="big">${s.balance}</div>${progress(s)}`, 'cli-points') + s.promos.map(p => card('Promoción', esc(p.name))).join('') + rewards(s.rewards.slice(0, 2)),
+      'Inicio': () => `<h2>Hola, ${esc(s.name)}</h2>` + card('Tus puntos', `<div class="big">${balance}</div>${progress(s)}`, 'cli-points') + promosList.map(p => card('Promoción', esc(p.name))).join('') + rewards(rewardsList.slice(0, 2)),
       'Menú y Delivery': menuHtml,
       'Mi tarjeta': cardHtml,
-      'Mis puntos': () => card('Saldo', `<div class="big">${s.balance}</div><p>Sumados: ${total(1)} · Restados: ${total(-1)}</p>`) + card('Movimientos', table(['Fecha', 'Motivo', 'Puntos'], s.moves.map(m => [m.date, esc(m.reason), m.points]))),
-      'Mis niveles': () => card('Tu avance', progress(s)) + s.levels.map(l => card(esc(l.name), `<p>Desde ${money(l.min)} acumulados</p><p>${esc(l.perk)}</p>`)).join(''),
-      'Recompensas': () => rewards(s.rewards),
+      'Mis puntos': () => card('Saldo', `<div class="big">${balance}</div><p>Sumados: ${total(1)} · Restados: ${total(-1)}</p>`) + card('Movimientos', table(['Fecha', 'Motivo', 'Puntos'], movesList.map(m => [m.date, esc(m.reason), m.points]))),
+      'Mis niveles': () => card('Tu avance', progress(s)) + levelsList.map(l => card(esc(l.name), `<p>Desde ${money(l.min)} acumulados</p><p>${esc(l.perk)}</p>`)).join(''),
+      'Recompensas': () => rewards(rewardsList),
       'Mi actividad': () => activity(s),
       'Mi perfil': () => card(esc(s.name), `<p>Teléfono: ${esc(s.phone)}</p>` + btn('name', 'Cambiar nombre y apellido'))
     };
@@ -129,7 +143,7 @@ const client = (() => {
           if (chkRank) chkRank.onchange = async () => {
             const show = chkRank.checked;
             $('#liveRank').innerHTML = show
-              ? `<div class="rank-pill">Ranking: Top ${s.rank.topPct}% en ${esc(s.level.name)} (#${s.rank.pos} de ${s.rank.total})</div>`
+              ? `<div class="rank-pill">Ranking: Top ${rank.topPct}% en ${esc(level.name)} (#${rank.pos} de ${rank.total})</div>`
               : '<div class="rank-pill">Ranking oculto</div>';
             await save({ showRank: show });
           };
@@ -142,7 +156,7 @@ const client = (() => {
           const sub = e.submitter;
           if (sub) sub.disabled = true;
           try {
-            const items = (s.menu || []).map(m => ({ id: m.id, name: m.name, priceCents: m.priceCents, qty: cart.get(m.id) || 0 })).filter(i => i.qty > 0);
+            const items = menuList.map(m => ({ id: m.id, name: m.name, priceCents: m.priceCents, qty: cart.get(m.id) || 0 })).filter(i => i.qty > 0);
             const fd = new FormData(f);
             const res = await api('delivery', { fullName: fd.get('fullName'), address: fd.get('address'), note: fd.get('note'), items });
             cart.clear();
