@@ -10,7 +10,7 @@ const client = (() => {
     { id: 'caja-6', name: 'Caja x6 Snacks', desc: 'Surtido de la casa', priceCents: 1200 }
   ];
 
-  const FALLBACK_WA_PHONE = '584120000000'; // Reemplaza con tu número internacional sin + ni espacios
+  const FALLBACK_WA_PHONE = '584120614939';
 
   const THEMES = [
     ['classic', 'Clásico'], ['honey', 'Miel'], ['cacao', 'Cacao'], ['mint', 'Menta'],
@@ -27,9 +27,17 @@ const client = (() => {
     { tab: 'Recompensas', selector: 'main', title: 'Recompensas', body: 'Canjea tus puntos por galletas, combos o cajas disponibles.' }
   ];
 
+  function normalizePhone(phone) {
+    return String(phone || '').replace(/\D/g, '');
+  }
+
   function buildWhatsAppUrl(phone, text) {
-    const cleanPhone = String(phone || FALLBACK_WA_PHONE).replace(/\D/g, '');
+    const cleanPhone = normalizePhone(phone) || FALLBACK_WA_PHONE;
     return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
+  }
+
+  function isFallbackWaUrl(url) {
+    return !url || url.includes('584120000000');
   }
 
   async function view(tab, redraw) {
@@ -48,7 +56,13 @@ const client = (() => {
     const balance = Number(s?.balance ?? 0);
     const displayName = s?.name || s?.user?.name || 'Cliente';
     const displayPhone = s?.phone || s?.user?.phone || '';
-    const storePhone = s?.storePhone || s?.adminPhone || s?.whatsapp || FALLBACK_WA_PHONE;
+    const storePhone =
+      normalizePhone(s?.storePhone) ||
+      normalizePhone(s?.deliveryPhone) ||
+      normalizePhone(s?.delivery_phone) ||
+      normalizePhone(s?.adminPhone) ||
+      normalizePhone(s?.whatsapp) ||
+      FALLBACK_WA_PHONE;
 
     const rewards = list => list.map(r => card(
       esc(r.name),
@@ -206,15 +220,22 @@ const client = (() => {
             const address = String(fd.get('address') || '').trim();
             const note = String(fd.get('note') || '').trim();
 
+            const lines = items.map(i => `• ${i.qty}x ${i.name} (${money(i.qty * i.priceCents)})`).join('\n');
+            const sum = items.reduce((a, i) => a + i.qty * i.priceCents, 0);
+            const msgText = `Hola GRACE Snacks, soy ${fullName}.\nPedido:\n${lines}\nTotal: ${money(sum)}\nDirección: ${address}${note ? `\nNota: ${note}` : ''}`;
+
+            let targetPhone = storePhone;
             let waUrl = '';
             try {
               const res = await api('delivery', { fullName, address, note, items });
+              targetPhone = normalizePhone(res?.delivery_phone || res?.deliveryPhone) || storePhone;
               waUrl = res?.waUrl || '';
-            } catch (apiErr) {
-              // Si el RPC de delivery aún no existe en Supabase, igual armamos el resumen de WhatsApp
-              const lines = items.map(i => `• ${i.qty}x ${i.name} (${money(i.qty * i.priceCents)})`).join('\n');
-              const sum = items.reduce((a, i) => a + i.qty * i.priceCents, 0);
-              waUrl = buildWhatsAppUrl(storePhone, `Hola GRACE Snacks, soy ${fullName}.\nPedido:\n${lines}\nTotal: ${money(sum)}\nDirección: ${address}${note ? `\nNota: ${note}` : ''}`);
+            } catch {
+              waUrl = '';
+            }
+
+            if (isFallbackWaUrl(waUrl)) {
+              waUrl = buildWhatsAppUrl(targetPhone, msgText);
             }
 
             cart.clear();
