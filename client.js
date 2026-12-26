@@ -21,6 +21,7 @@ const client = (() => {
   async function view(tab, redraw) {
     const s = await api('home');
     const activeTab = tabs.includes(tab) ? tab : 'Inicio';
+
     const rewardsList = Array.isArray(s?.rewards) ? s.rewards : [];
     const promosList = Array.isArray(s?.promos) ? s.promos : [];
     const levelsList = Array.isArray(s?.levels) ? s.levels : [];
@@ -30,6 +31,8 @@ const client = (() => {
     const rank = s?.rank || { topPct: 100, pos: 1, total: 1 };
     const level = s?.level || { name: 'Semilla', perk: 'Acumula puntos', min: 0 };
     const balance = Number(s?.balance ?? 0);
+    const displayName = s?.name || s?.user?.name || 'Cliente';
+    const displayPhone = s?.phone || s?.user?.phone || '';
 
     const rewards = list => list.map(r => card(
       esc(r.name),
@@ -39,19 +42,19 @@ const client = (() => {
     const total = sign => movesList.filter(m => m.points * sign > 0).reduce((a, m) => a + Math.abs(m.points), 0);
 
     const cardHtml = () => {
-      const rankBadge = s.showRank
+      const rankBadge = s?.showRank !== false
         ? `<div class="rank-pill">Ranking: Top ${rank.topPct}% en ${esc(level.name)} (#${rank.pos} de ${rank.total})</div>`
         : '<div class="rank-pill">Ranking oculto</div>';
 
-      const themeBtns = THEMES.map(([k, lbl]) => `<button type="button" class="swatch theme-${k} ${s.cardTheme === k ? 'active' : ''}" data-live-theme="${k}">${lbl}</button>`).join('');
-      const patBtns = PATTERNS.map(([k, lbl]) => `<button type="button" class="chip ${s.cardPattern === k ? 'active' : ''}" data-live-pat="${k}">${lbl}</button>`).join('');
-      const qrBtns = QR_COLORS.map(hex => `<button type="button" class="qr-dot ${s.qrColor === hex ? 'active' : ''}" style="background:${hex}" data-live-qr="${hex}" aria-label="Color QR ${hex}"></button>`).join('');
+      const themeBtns = THEMES.map(([k, lbl]) => `<button type="button" class="swatch theme-${k} ${s?.cardTheme === k ? 'active' : ''}" data-live-theme="${k}">${lbl}</button>`).join('');
+      const patBtns = PATTERNS.map(([k, lbl]) => `<button type="button" class="chip ${s?.cardPattern === k ? 'active' : ''}" data-live-pat="${k}">${lbl}</button>`).join('');
+      const qrBtns = QR_COLORS.map(hex => `<button type="button" class="qr-dot ${s?.qrColor === hex ? 'active' : ''}" style="background:${hex}" data-live-qr="${hex}" aria-label="Color QR ${hex}"></button>`).join('');
 
-      return `<section id="liveCard" class="card pass theme-${esc(s.cardTheme || 'classic')} pat-${esc(s.cardPattern || 'shine')}" style="--qr-ink:${esc(s.qrColor || '#271c17')}">
+      return `<section id="liveCard" class="card pass theme-${esc(s?.cardTheme || 'classic')} pat-${esc(s?.cardPattern || 'shine')}" style="--qr-ink:${esc(s?.qrColor || '#271c17')}">
         <h3>GRACE Snacks</h3>
-        <div class="qr-wrap">${qr(s.qr)}</div>
-        <h2>${esc(s.name)}</h2>
-        <small>Cuenta #${s.id}</small>
+        <div class="qr-wrap">${qr(s?.qr || '')}</div>
+        <h2>${esc(displayName)}</h2>
+        <small>Cuenta #${esc(s?.id ?? '')}</small>
         <div id="liveRank">${rankBadge}</div>
       </section>` +
       card('Editar tarjeta en vivo', `
@@ -61,7 +64,7 @@ const client = (() => {
         <div class="qr-colors">${qrBtns}</div>
         <small><b>Acabado / textura</b></small>
         <div class="chip-row">${patBtns}</div>
-        <label class="check-row"><input type="checkbox" id="chkRank" ${s.showRank ? 'checked' : ''}> Mostrar mi ranking de nivel en la tarjeta</label>
+        <label class="check-row"><input type="checkbox" id="chkRank" ${s?.showRank !== false ? 'checked' : ''}> Mostrar mi ranking de nivel en la tarjeta</label>
       `);
     };
 
@@ -77,7 +80,7 @@ const client = (() => {
       ]));
       return card('Menú GRACE Snacks', rows, 'cli-menu') +
         card('Solicitar delivery', `<form id="deliveryForm">
-          <label>Nombre y apellido<input name="fullName" value="${esc(s.name)}" required></label>
+          <label>Nombre y apellido<input name="fullName" value="${esc(displayName)}" required></label>
           <label>Dirección o referencia<input name="address" placeholder="Ej. Av. Principal, casa #12" required></label>
           <label>Nota para el emprendedor (opcional)<textarea name="note" rows="2" placeholder="Sin maní, hora preferida..."></textarea></label>
           <p>Subtotal estimado: <b>${money(totalCents)}</b></p>
@@ -86,15 +89,28 @@ const client = (() => {
         card('Mis solicitudes de delivery', history);
     };
 
+    const summaryForUi = {
+      ...s,
+      balance,
+      level,
+      rank,
+      moves: movesList,
+      rewards: rewardsList,
+      promos: promosList,
+      levels: levelsList,
+      menu: menuList,
+      deliveries: deliveriesList
+    };
+
     const pages = {
-      'Inicio': () => `<h2>Hola, ${esc(s.name)}</h2>` + card('Tus puntos', `<div class="big">${balance}</div>${progress(s)}`, 'cli-points') + promosList.map(p => card('Promoción', esc(p.name))).join('') + rewards(rewardsList.slice(0, 2)),
+      'Inicio': () => `<h2>Hola, ${esc(displayName)}</h2>` + card('Tus puntos', `<div class="big">${balance}</div>${progress(summaryForUi)}`, 'cli-points') + promosList.map(p => card('Promoción', esc(p.name))).join('') + rewards(rewardsList.slice(0, 2)),
       'Menú y Delivery': menuHtml,
       'Mi tarjeta': cardHtml,
       'Mis puntos': () => card('Saldo', `<div class="big">${balance}</div><p>Sumados: ${total(1)} · Restados: ${total(-1)}</p>`) + card('Movimientos', table(['Fecha', 'Motivo', 'Puntos'], movesList.map(m => [m.date, esc(m.reason), m.points]))),
-      'Mis niveles': () => card('Tu avance', progress(s)) + levelsList.map(l => card(esc(l.name), `<p>Desde ${money(l.min)} acumulados</p><p>${esc(l.perk)}</p>`)).join(''),
+      'Mis niveles': () => card('Tu avance', progress(summaryForUi)) + levelsList.map(l => card(esc(l.name), `<p>Desde ${money(l.min)} acumulados</p><p>${esc(l.perk)}</p>`)).join(''),
       'Recompensas': () => rewards(rewardsList),
-      'Mi actividad': () => activity(s),
-      'Mi perfil': () => card(esc(s.name), `<p>Teléfono: ${esc(s.phone)}</p>` + btn('name', 'Cambiar nombre y apellido'))
+      'Mi actividad': () => activity(summaryForUi),
+      'Mi perfil': () => card(esc(displayName), `<p>Teléfono: ${esc(displayPhone)}</p>` + btn('name', 'Cambiar nombre y apellido'))
     };
 
     return {
@@ -103,7 +119,7 @@ const client = (() => {
         qtyPlus: async id => { cart.set(id, (cart.get(id) || 0) + 1); await redraw(); },
         qtyMinus: async id => { const next = Math.max(0, (cart.get(id) || 0) - 1); if (next) cart.set(id, next); else cart.delete(id); await redraw(); },
         redeem: id => modal('¿Confirmar canje?', [], async () => { await api('redeem', { reward: id }); await redraw(); }),
-        name: () => modal('Nombre y apellido', [['name', 'Nombre y apellido', s.name]], async f => { await api('profile', f); await redraw(); })
+        name: () => modal('Nombre y apellido', [['name', 'Nombre y apellido', displayName]], async f => { await api('profile', f); await redraw(); })
       },
       bind: () => {
         const cardEl = $('#liveCard');
@@ -171,5 +187,8 @@ const client = (() => {
       }
     };
   }
+
   return { tabs, view, clearCart, tourSteps };
 })();
+
+window.client = client;
