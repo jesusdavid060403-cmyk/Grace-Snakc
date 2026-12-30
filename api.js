@@ -26,9 +26,11 @@ try {
 }
 
 let settingsCache = { data: null, expiresAt: 0 };
+let settingsInflight = null;
 
 function invalidateSettingsCache() {
   settingsCache = { data: null, expiresAt: 0 };
+  settingsInflight = null;
 }
 
 function saveSession(u) {
@@ -117,6 +119,30 @@ async function safeSelect(path, fallback = []) {
   }
 }
 
+async function fetchStoreSettingsOnce(force = false) {
+  const now = Date.now();
+  if (!force && settingsCache.data && now < settingsCache.expiresAt) {
+    return settingsCache.data;
+  }
+  if (!force && settingsInflight) {
+    return settingsInflight;
+  }
+
+  settingsInflight = (async () => {
+    const rows = await safeSelect(
+      'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar',
+      []
+    );
+    const normalized = normalizeSettingsRow(rows[0] || {});
+    settingsCache = { data: normalized, expiresAt: Date.now() + 15000 };
+    return normalized;
+  })().finally(() => {
+    settingsInflight = null;
+  });
+
+  return settingsInflight;
+}
+
 async function patchStoreSettingsSafe(patch) {
   const entries = Object.entries(patch).filter(([, v]) => v !== undefined);
   if (!entries.length) return;
@@ -187,15 +213,7 @@ async function api(action, payload = {}) {
     }
 
     case 'getStoreSettings': {
-      const now = Date.now();
-      if (!payload?.force && settingsCache.data && now < settingsCache.expiresAt) {
-        return settingsCache.data;
-      }
-
-      const rows = await safeSelect('store_settings?id=eq.1&select=*', []);
-      const normalized = normalizeSettingsRow(rows[0] || {});
-      settingsCache = { data: normalized, expiresAt: now + 5000 };
-      return normalized;
+      return await fetchStoreSettingsOnce(Boolean(payload?.force));
     }
 
     case 'config': {
@@ -226,7 +244,7 @@ async function api(action, payload = {}) {
         invalidateSettingsCache();
       }
 
-      const fresh = await api('getStoreSettings', { force: true });
+      const fresh = await fetchStoreSettingsOnce(true);
       const phone = normalizePhone(fresh.delivery_phone) || FALLBACK_WA_PHONE;
 
       return {
@@ -241,9 +259,11 @@ async function api(action, payload = {}) {
     }
 
     case 'alertsSummary': {
-      const settings = await api('getStoreSettings');
-      const pendingOrders = await safeSelect('orders?status=eq.pending&select=id,status&limit=50', []);
-      const pendingResets = await safeSelect('password_reset_requests?status=eq.pending&select=id,phone&limit=50', []);
+      const [settings, pendingOrders, pendingResets] = await Promise.all([
+        fetchStoreSettingsOnce(false),
+        safeSelect('orders?status=eq.pending&select=id&limit=50', []),
+        safeSelect('password_reset_requests?status=eq.pending&select=id,phone&limit=50', [])
+      ]);
 
       const ordersCount = pendingOrders.length;
       const resetsCount = pendingResets.length;
@@ -272,8 +292,8 @@ async function api(action, payload = {}) {
     case 'dashboard': {
       const [users, orders, moves] = await Promise.all([
         safeSelect('users?select=id,full_name,phone,role,points,spend_cents&limit=100', []),
-        safeSelect('orders?select=*&limit=50', []),
-        safeSelect('point_moves?select=*&limit=30', [])
+        safeSelect('orders?select=id,created_at,customer_name,customer_phone,target_phone,items,address,status&order=created_at.desc&limit=50', []),
+        safeSelect('point_moves?select=created_at,reason,points&order=created_at.desc&limit=30', [])
       ]);
 
       const totalRevenueCents = users.reduce((s, u) => s + Number(u.spend_cents || 0), 0);
@@ -330,7 +350,7 @@ async function api(action, payload = {}) {
     }
 
     case 'client': {
-      const rows = await safeSelect(`users?id=eq.${encodeURIComponent(payload.id)}&select=*`, []);
+      const rows = await safeSelect(`users?id=eq.${encodeURIComponent(payload.id)}&select=id,full_name,phone,points`, []);
       const u = rows[0] || {};
       return {
         id: u.id,
@@ -345,7 +365,7 @@ async function api(action, payload = {}) {
     }
 
     case 'campaignBatch': {
-      const resets = await safeSelect('password_reset_requests?status=eq.pending&select=*&limit=50', []);
+      const resets = await safeSelect('password_reset_requests?status=eq.pending&select=id,phone,status&limit=50', []);
       const todayDom = new Date().getDate();
       const days = [14, 28];
 
@@ -394,10 +414,16 @@ async function api(action, payload = {}) {
     }
 
     case 'home': {
-      const [settings, alerts, prodRows] = await Promise.all([
-        api('getStoreSettings'),
+      const [settings, alerts, prodRows, ordRows] = await Promise.all([
+        fetchStoreSettingsOnce(false),
         api('alertsSummary'),
-        safeSelect('products?select=*&limit=50', [])
+        safeSelect('products?select=id,name,price_cents&limit=50', []),
+        currentUser?.id
+          ? safeSelect(
+              `orders?user_id=eq.${encodeURIComponent(currentUser.id)}&select=id,created_at,items,total_cents,status&order=created_at.desc&limit=20`,
+              []
+            )
+          : Promise.resolve([])
       ]);
 
       const phone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
@@ -410,16 +436,15 @@ async function api(action, payload = {}) {
           }))
         : DEFAULT_MENU;
 
-      let deliveries = [];
-      if (currentUser?.id) {
-        const ordRows = await safeSelect(`orders?user_id=eq.${encodeURIComponent(currentUser.id)}&select=*&limit=20`, []);
-        deliveries = ordRows.map(o => ({
-          date: (o.created_at || '').slice(0, 10) || 'Hoy',
-          items: Array.isArray(o.items) ? o.items : [],
-          totalCents: Number(o.total_cents ?? 0),
-          status: o.status === 'sent' || o.status === 'sent_to_whatsapp' ? 'sent' : 'pending'
-        }));
-      }
+      const deliveries = ordRows.map(o => ({
+        id: o.id,
+        date: (o.created_at || '').slice(0, 10) || 'Hoy',
+        items: Array.isArray(o.items) ? o.items : [],
+        totalCents: Number(o.total_cents ?? 0),
+        status: o.status === 'sent' || o.status === 'sent_to_whatsapp' ? 'sent' : 'pending'
+      }));
+
+      const sentOrdersCount = deliveries.filter(d => d.status === 'sent').length;
 
       return {
         user: currentUser,
@@ -435,6 +460,8 @@ async function api(action, payload = {}) {
         badges: alerts.badges,
         menu,
         deliveries,
+        sentOrdersCount,
+        hasSentNotification: sentOrdersCount > 0,
         rewards: [],
         promos: [],
         levels: DEFAULT_LEVELS,
@@ -443,7 +470,7 @@ async function api(action, payload = {}) {
     }
 
     case 'toggleAlerts': {
-      const current = await api('getStoreSettings', { force: true });
+      const current = await fetchStoreSettingsOnce(true);
       const nextMuted = !Boolean(current.alerts_muted);
       await patchStoreSettingsSafe({ alerts_muted: nextMuted });
       invalidateSettingsCache();
@@ -511,7 +538,7 @@ async function api(action, payload = {}) {
     case 'delivery':
     case 'createOrder': {
       if (!currentUser?.id) throw new Error('Inicia sesión para enviar el pedido');
-      const settings = await api('getStoreSettings');
+      const settings = await fetchStoreSettingsOnce(false);
       const targetPhone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
       const items = payload.items || [];
       const totalCents = Number(
