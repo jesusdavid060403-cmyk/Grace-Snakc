@@ -130,7 +130,7 @@ async function fetchStoreSettingsOnce(force = false) {
 
   settingsInflight = (async () => {
     const rows = await safeSelect(
-      'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar',
+      'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted',
       []
     );
     const normalized = normalizeSettingsRow(rows[0] || {});
