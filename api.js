@@ -1,6 +1,7 @@
 const SUPABASE_URL = 'https://biksrualnwjhntzeyfvk.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_Gl3BcvT1vcHVGWcceHmYqQ_3KucTxOU';
 const SESSION_KEY = 'grace_session_user';
+const CARD_PREFS_PREFIX = 'grace_card_prefs_';
 const FALLBACK_WA_PHONE = '584120614939';
 
 const DEFAULT_MENU = [
@@ -37,6 +38,26 @@ function saveSession(u) {
   currentUser = u;
   if (u) sessionStorage.setItem(SESSION_KEY, JSON.stringify(u));
   else sessionStorage.removeItem(SESSION_KEY);
+}
+
+function loadCardPrefs(userId) {
+  if (!userId) return {};
+  try {
+    return JSON.parse(localStorage.getItem(`${CARD_PREFS_PREFIX}${userId}`) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function saveCardPrefs(userId, prefs) {
+  if (!userId) return {};
+  const next = { ...loadCardPrefs(userId), ...prefs };
+  try {
+    localStorage.setItem(`${CARD_PREFS_PREFIX}${userId}`, JSON.stringify(next));
+  } catch {
+    // Ignorar errores de cuota o modo privado
+  }
+  return next;
 }
 
 function normalizePhone(p) {
@@ -445,6 +466,7 @@ async function api(action, payload = {}) {
       }));
 
       const sentOrdersCount = deliveries.filter(d => d.status === 'sent').length;
+      const cardPrefs = loadCardPrefs(currentUser?.id);
 
       return {
         user: currentUser,
@@ -462,11 +484,56 @@ async function api(action, payload = {}) {
         deliveries,
         sentOrdersCount,
         hasSentNotification: sentOrdersCount > 0,
+        cardPrefs,
         rewards: [],
         promos: [],
         levels: DEFAULT_LEVELS,
-        moves: []
+        moves: [],
+        purchases: []
       };
+    }
+
+    case 'cardPrefs': {
+      if (!currentUser?.id) throw new Error('Inicia sesión para configurar tu tarjeta');
+      const prefs = saveCardPrefs(currentUser.id, payload || {});
+      return { ok: true, cardPrefs: prefs, prefs };
+    }
+
+    case 'profile': {
+      if (!currentUser?.id) throw new Error('Inicia sesión para actualizar tu perfil');
+      const nextName = String(payload.name ?? payload.fullName ?? '').trim();
+      if (nextName.length < 2) {
+        throw new Error('Ingresa tu nombre y apellido (mínimo 2 caracteres).');
+      }
+
+      try {
+        await sbFrom(`users?id=eq.${encodeURIComponent(currentUser.id)}`, {
+          method: 'PATCH',
+          body: { full_name: nextName }
+        });
+      } catch {
+        // Si RLS bloquea UPDATE directo en users, mantenemos la sesión local
+      }
+
+      const updated = { ...currentUser, name: nextName };
+      saveSession(updated);
+      return { ok: true, user: updated, name: nextName };
+    }
+
+    case 'activity':
+    case 'moves': {
+      if (!currentUser?.id) return { moves: [], purchases: [] };
+      const rows = await safeSelect(
+        `point_moves?user_id=eq.${encodeURIComponent(currentUser.id)}&select=id,created_at,reason,points&order=created_at.desc&limit=30`,
+        []
+      );
+      const moves = rows.map(m => ({
+        id: m.id,
+        date: (m.created_at || '').slice(0, 10) || 'Hoy',
+        reason: m.reason || 'Movimiento',
+        points: Number(m.points || 0)
+      }));
+      return { moves, purchases: [] };
     }
 
     case 'toggleAlerts': {
