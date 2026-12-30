@@ -25,6 +25,12 @@ try {
   currentUser = null;
 }
 
+let settingsCache = { data: null, expiresAt: 0 };
+
+function invalidateSettingsCache() {
+  settingsCache = { data: null, expiresAt: 0 };
+}
+
 function saveSession(u) {
   currentUser = u;
   if (u) sessionStorage.setItem(SESSION_KEY, JSON.stringify(u));
@@ -38,6 +44,37 @@ function normalizePhone(p) {
 function buildWaUrl(phone, text) {
   const clean = normalizePhone(phone) || FALLBACK_WA_PHONE;
   return `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
+}
+
+function normalizeSettingsRow(row = {}) {
+  const businessName =
+    row.business_name ??
+    row.nombre_de_la_empresa ??
+    'GRACE Snacks';
+
+  const rawPhone =
+    row.delivery_phone ??
+    row['teléfono de entrega'] ??
+    row.telefono_de_entrega ??
+    FALLBACK_WA_PHONE;
+
+  const alertsMuted =
+    row.alerts_muted ??
+    row.alertas_silenciadas ??
+    false;
+
+  const pointsPerDollar =
+    row.points_per_dollar ??
+    row.puntos_por_dolar ??
+    10;
+
+  return {
+    id: row.id ?? 1,
+    business_name: String(businessName || 'GRACE Snacks'),
+    delivery_phone: normalizePhone(rawPhone) || FALLBACK_WA_PHONE,
+    alerts_muted: Boolean(alertsMuted),
+    points_per_dollar: Number(pointsPerDollar ?? 10)
+  };
 }
 
 async function sbRpc(fn, params = {}) {
@@ -77,6 +114,26 @@ async function safeSelect(path, fallback = []) {
     return Array.isArray(rows) ? rows : fallback;
   } catch {
     return fallback;
+  }
+}
+
+async function patchStoreSettingsSafe(patch) {
+  const entries = Object.entries(patch).filter(([, v]) => v !== undefined);
+  if (!entries.length) return;
+
+  try {
+    await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: patch });
+    return;
+  } catch {
+    const esPatch = {};
+    if (patch.business_name !== undefined) esPatch.nombre_de_la_empresa = patch.business_name;
+    if (patch.delivery_phone !== undefined) esPatch['teléfono de entrega'] = patch.delivery_phone;
+    if (patch.alerts_muted !== undefined) esPatch.alertas_silenciadas = patch.alerts_muted;
+    if (patch.points_per_dollar !== undefined) esPatch.puntos_por_dolar = patch.points_per_dollar;
+
+    if (Object.keys(esPatch).length) {
+      await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: esPatch });
+    }
   }
 }
 
@@ -130,17 +187,15 @@ async function api(action, payload = {}) {
     }
 
     case 'getStoreSettings': {
-      const rows = await safeSelect(
-        'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar',
-        []
-      );
-      return rows[0] || {
-        id: 1,
-        business_name: 'GRACE Snacks',
-        delivery_phone: FALLBACK_WA_PHONE,
-        alerts_muted: false,
-        points_per_dollar: 10
-      };
+      const now = Date.now();
+      if (!payload?.force && settingsCache.data && now < settingsCache.expiresAt) {
+        return settingsCache.data;
+      }
+
+      const rows = await safeSelect('store_settings?id=eq.1&select=*', []);
+      const normalized = normalizeSettingsRow(rows[0] || {});
+      settingsCache = { data: normalized, expiresAt: now + 5000 };
+      return normalized;
     }
 
     case 'config': {
@@ -163,14 +218,15 @@ async function api(action, payload = {}) {
           try {
             await sbRpc('set_delivery_phone', { p_admin_id: currentUser.id, p_phone: patch.delivery_phone ?? '' });
           } catch {
-            await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: patch });
+            await patchStoreSettingsSafe(patch);
           }
         } else {
-          await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: patch });
+          await patchStoreSettingsSafe(patch);
         }
+        invalidateSettingsCache();
       }
 
-      const fresh = await api('getStoreSettings');
+      const fresh = await api('getStoreSettings', { force: true });
       const phone = normalizePhone(fresh.delivery_phone) || FALLBACK_WA_PHONE;
 
       return {
@@ -214,9 +270,11 @@ async function api(action, payload = {}) {
     }
 
     case 'dashboard': {
-      const users = await safeSelect('users?select=id,full_name,phone,role,points,spend_cents&limit=100', []);
-      const orders = await safeSelect('orders?select=*&limit=50', []);
-      const moves = await safeSelect('point_moves?select=*&limit=30', []);
+      const [users, orders, moves] = await Promise.all([
+        safeSelect('users?select=id,full_name,phone,role,points,spend_cents&limit=100', []),
+        safeSelect('orders?select=*&limit=50', []),
+        safeSelect('point_moves?select=*&limit=30', [])
+      ]);
 
       const totalRevenueCents = users.reduce((s, u) => s + Number(u.spend_cents || 0), 0);
       const totalPoints = users.reduce((s, u) => s + Number(u.points || 0), 0);
@@ -336,10 +394,13 @@ async function api(action, payload = {}) {
     }
 
     case 'home': {
-      const settings = await api('getStoreSettings');
-      const alerts = await api('alertsSummary');
+      const [settings, alerts, prodRows] = await Promise.all([
+        api('getStoreSettings'),
+        api('alertsSummary'),
+        safeSelect('products?select=*&limit=50', [])
+      ]);
+
       const phone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
-      const prodRows = await safeSelect('products?select=*&limit=50', []);
       const menu = prodRows.length
         ? prodRows.map((p, idx) => ({
             id: p.id ?? `prod-${idx}`,
@@ -382,13 +443,11 @@ async function api(action, payload = {}) {
     }
 
     case 'toggleAlerts': {
-      const current = await api('getStoreSettings');
+      const current = await api('getStoreSettings', { force: true });
       const nextMuted = !Boolean(current.alerts_muted);
-      const rows = await sbFrom('store_settings?id=eq.1', {
-        method: 'PATCH',
-        body: { alerts_muted: nextMuted }
-      });
-      return { alertsMuted: Boolean(rows[0]?.alerts_muted ?? nextMuted) };
+      await patchStoreSettingsSafe({ alerts_muted: nextMuted });
+      invalidateSettingsCache();
+      return { alertsMuted: nextMuted };
     }
 
     case 'setDeliveryPhone': {
@@ -397,6 +456,7 @@ async function api(action, payload = {}) {
         p_admin_id: currentUser.id,
         p_phone: normalizePhone(payload.phone ?? '')
       });
+      invalidateSettingsCache();
       return { delivery_phone: phone };
     }
 
