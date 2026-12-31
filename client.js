@@ -13,6 +13,7 @@
   let activeTab = 'Inicio';
   let homeData = null;
   let cart = {};
+  let lastContainer = null;
 
   function notify(msg) {
     if (typeof window.toast === 'function') window.toast(msg);
@@ -375,9 +376,11 @@
   }
 
   function renderClientView(container) {
-    if (!container || !homeData) return;
-    container.innerHTML = '';
-    container.appendChild(renderTabs(container));
+    const target = container || lastContainer || document.querySelector('#view') || document.querySelector('main') || document.body;
+    if (!target || !homeData) return;
+    lastContainer = target;
+    target.innerHTML = '';
+    target.appendChild(renderTabs(target));
 
     const body = document.createElement('div');
     switch (activeTab) {
@@ -409,21 +412,46 @@
         body.innerHTML = renderInicio(homeData);
     }
 
-    container.appendChild(body);
-    bindEvents(container, homeData);
+    target.appendChild(body);
+    bindEvents(target, homeData);
   }
 
   async function loadAndRenderClient(container) {
+    const target = container || lastContainer || document.querySelector('#view') || document.querySelector('main') || document.body;
     try {
       homeData = await api('home');
-      renderClientView(container);
+      renderClientView(target);
+      return homeData;
     } catch (err) {
       notify(err.message || 'Error cargando el panel del cliente.');
+      return null;
     }
   }
 
-  window.renderClient = async root => {
-    const container = root || document.querySelector('#view') || document.querySelector('main') || document.body;
-    await loadAndRenderClient(container);
+  async function renderTabInto(tabName, root) {
+    activeTab = tabName;
+    const target = root || lastContainer || document.querySelector('#view') || document.querySelector('main') || document.body;
+    if (!homeData) {
+      await loadAndRenderClient(target);
+      return;
+    }
+    renderClientView(target);
+  }
+
+  const clientApi = {
+    tabs: TABS,
+    render: loadAndRenderClient,
+    home: root => renderTabInto('Inicio', root),
+    menu: root => renderTabInto('Menú y Delivery', root),
+    card: root => renderTabInto('Mi tarjeta', root),
+    points: root => renderTabInto('Mis puntos', root),
+    levels: root => renderTabInto('Mis niveles', root),
+    rewards: root => renderTabInto('Recompensas', root),
+    activity: root => renderTabInto('Mi actividad', root),
+    profile: root => renderTabInto('Mi perfil', root),
+    redeem: (rewardId, root) => openConfirmRedeem(rewardId, root || lastContainer)
   };
+
+  window.client = clientApi;
+  window.renderClient = loadAndRenderClient;
 })();
