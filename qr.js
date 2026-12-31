@@ -65,7 +65,6 @@
     canvas.height = height;
     const ctx = canvas.getContext('2d');
 
-    // Fondo limpio tipo tarjeta minimalista (sin ranking ni contadores)
     ctx.fillStyle = '#fbf8f3';
     ctx.fillRect(0, 0, width, height);
 
@@ -119,7 +118,7 @@
         return true;
       }
     } catch {
-      // Fallback directo si CORS bloquea canvas en algún entorno
+      // Fallback directo si CORS bloquea canvas
     }
 
     window.open(buildClientQrImageUrl(clientId, 360), '_blank', 'noopener,noreferrer');
@@ -130,13 +129,14 @@
   function renderClientQrCardHtml({ clientId, clientName = '', businessName = 'GRACE Snacks' }) {
     const safeName = String(clientName || 'Cliente').replace(/[<>&"]/g, '');
     const safeBiz = String(businessName || 'GRACE Snacks').replace(/[<>&"]/g, '');
-    const imgUrl = buildClientQrImageUrl(clientId, 220);
+    const imgUrl = buildClientQrImageUrl(clientId, 240);
 
     return `
-      <div class="grace-qr-clean" style="display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px;border-radius:14px;background:#fbf8f3;border:1px solid #e3d8cc;max-width:290px;margin:0 auto;text-align:center">
-        <div style="font-weight:700;color:#2b1b12;font-size:15px">${safeBiz}</div>
-        <div style="font-size:13px;color:#6c584c">${safeName}</div>
-        <img src="${imgUrl}" alt="QR de ${safeName}" style="width:200px;height:200px;border-radius:10px;background:#fff;padding:8px;border:1px solid #eadfd3">
+      <div class="grace-qr-clean" style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:20px;border-radius:16px;background:#fbf8f3;border:1px solid #e3d8cc;max-width:320px;margin:0 auto;text-align:center">
+        <div style="font-weight:700;color:#2b1b12;font-size:18px">${safeBiz}</div>
+        <div style="font-size:14px;color:#6c584c">${safeName}</div>
+        <img src="${imgUrl}" alt="QR de ${safeName}" style="width:220px;height:220px;border-radius:12px;background:#fff;padding:10px;border:1px solid #eadfd3">
+        <small style="color:#8b7365">Muestra este código en caja para sumar puntos o retirar canjes.</small>
         <button type="button" class="s" data-qr-download="${encodeURIComponent(String(clientId || ''))}" data-qr-name="${safeName}">
           Descargar QR (PNG)
         </button>
@@ -291,4 +291,7 @@
     navigateToClientFromQr,
     openQrScannerModal
   };
+
+  // Compatibilidad global por si algún script antiguo llama a `qr`
+  window.qr = window.graceQr;
 })();
