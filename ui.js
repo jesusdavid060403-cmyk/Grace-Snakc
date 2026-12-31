@@ -225,7 +225,7 @@ async function runRoleTour(area, currentUser) {
     await startTour(steps, async step => {
       if (step.tab && step.tab !== graceState.tab) {
         graceState.tab = step.tab;
-        admin?.clear?.();
+        window.admin?.clear?.();
         await draw(true);
       }
     });
@@ -238,7 +238,7 @@ function applyQrHashNavigation(currentUser) {
   if (!qrClientId) return;
   if (currentUser?.role === 'admin') {
     graceState.tab = 'Clientes';
-    admin?.openClient?.(qrClientId);
+    window.admin?.openClient?.(qrClientId);
     graceState.pendingClientId = null;
   } else {
     graceState.pendingClientId = qrClientId;
@@ -275,7 +275,7 @@ async function draw(fromTour = false) {
         graceState.tab = graceState.user.role === 'admin' ? 'Dashboard' : 'Inicio';
         if (graceState.user.role === 'admin' && graceState.pendingClientId) {
           graceState.tab = 'Clientes';
-          admin?.openClient?.(graceState.pendingClientId);
+          window.admin?.openClient?.(graceState.pendingClientId);
           graceState.pendingClientId = null;
         }
         await draw(false);
@@ -288,7 +288,7 @@ async function draw(fromTour = false) {
     return;
   }
 
-  const area = currentUser.role === 'admin' ? admin : client;
+  const area = currentUser.role === 'admin' ? window.admin : window.client;
   const tabs = Array.isArray(area?.tabs) ? area.tabs : ['Inicio'];
   if (!tabs.includes(graceState.tab)) {
     graceState.tab = currentUser.role === 'admin' ? 'Dashboard' : 'Inicio';
@@ -327,11 +327,11 @@ async function draw(fromTour = false) {
     },
     tab: async t => {
       graceState.tab = t;
-      admin?.clear?.();
+      window.admin?.clear?.();
       await draw(false);
     },
     logout: async () => {
-      client?.clearCart?.();
+      window.client?.clearCart?.();
       try { await api('logout'); } catch {}
       graceState.user = null;
       graceState.tab = '';
@@ -343,8 +343,8 @@ async function draw(fromTour = false) {
     viewObj.bind();
   } else if (currentUser.role === 'client') {
     const host = app.querySelector('#view') || app.querySelector('main');
-    if (typeof client?.render === 'function') {
-      await client.render(host);
+    if (typeof window.client?.render === 'function') {
+      await window.client.render(host);
     }
   }
 
