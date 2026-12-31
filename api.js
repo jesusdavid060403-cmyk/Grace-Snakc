@@ -70,26 +70,10 @@ function buildWaUrl(phone, text) {
 }
 
 function normalizeSettingsRow(row = {}) {
-  const businessName =
-    row.business_name ??
-    row.nombre_de_la_empresa ??
-    'GRACE Snacks';
-
-  const rawPhone =
-    row.delivery_phone ??
-    row['teléfono de entrega'] ??
-    row.telefono_de_entrega ??
-    FALLBACK_WA_PHONE;
-
-  const alertsMuted =
-    row.alerts_muted ??
-    row.alertas_silenciadas ??
-    false;
-
-  const pointsPerDollar =
-    row.points_per_dollar ??
-    row.puntos_por_dolar ??
-    10;
+  const businessName = row.business_name ?? row.nombre_de_la_empresa ?? 'GRACE Snacks';
+  const rawPhone = row.delivery_phone ?? row['teléfono de entrega'] ?? row.telefono_de_entrega ?? FALLBACK_WA_PHONE;
+  const alertsMuted = row.alerts_muted ?? row.alertas_silenciadas ?? false;
+  const pointsPerDollar = row.points_per_dollar ?? row.puntos_por_dolar ?? 10;
 
   return {
     id: row.id ?? 1,
@@ -153,18 +137,11 @@ async function safeSelect(path, fallback = []) {
 
 async function fetchStoreSettingsOnce(force = false) {
   const now = Date.now();
-  if (!force && settingsCache.data && now < settingsCache.expiresAt) {
-    return settingsCache.data;
-  }
-  if (!force && settingsInflight) {
-    return settingsInflight;
-  }
+  if (!force && settingsCache.data && now < settingsCache.expiresAt) return settingsCache.data;
+  if (!force && settingsInflight) return settingsInflight;
 
   settingsInflight = (async () => {
-    const rows = await safeSelect(
-      'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted',
-      []
-    );
+    const rows = await safeSelect('store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted', []);
     const normalized = normalizeSettingsRow(rows[0] || {});
     settingsCache = { data: normalized, expiresAt: Date.now() + 15000 };
     return normalized;
@@ -178,21 +155,57 @@ async function fetchStoreSettingsOnce(force = false) {
 async function patchStoreSettingsSafe(patch) {
   const entries = Object.entries(patch).filter(([, v]) => v !== undefined);
   if (!entries.length) return;
-
   try {
     await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: patch });
-    return;
   } catch {
     const esPatch = {};
     if (patch.business_name !== undefined) esPatch.nombre_de_la_empresa = patch.business_name;
     if (patch.delivery_phone !== undefined) esPatch['teléfono de entrega'] = patch.delivery_phone;
     if (patch.alerts_muted !== undefined) esPatch.alertas_silenciadas = patch.alerts_muted;
     if (patch.points_per_dollar !== undefined) esPatch.puntos_por_dolar = patch.points_per_dollar;
-
-    if (Object.keys(esPatch).length) {
-      await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: esPatch });
-    }
+    if (Object.keys(esPatch).length) await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: esPatch });
   }
+}
+
+async function loadUserActivity(userId) {
+  if (!userId) return { moves: [], purchases: [], redemptions: [] };
+  const encId = encodeURIComponent(userId);
+  const [moveRows, purchaseRows, redemptionRows] = await Promise.all([
+    safeSelect(`point_moves?user_id=eq.${encId}&select=id,created_at,reason,points&order=created_at.desc&limit=50`, []),
+    safeSelect(`purchases?user_id=eq.${encId}&select=id,created_at,amount_cents,points_earned,voided&order=created_at.desc&limit=50`, []),
+    safeSelect(`redemptions?user_id=eq.${encId}&select=id,created_at,reward_name,points_cost&order=created_at.desc&limit=50`, [])
+  ]);
+
+  const moves = moveRows.map(m => ({
+    id: m.id,
+    date: (m.created_at || '').slice(0, 10) || 'Hoy',
+    reason: m.reason || 'Movimiento',
+    points: Number(m.points || 0)
+  }));
+
+  const purchases = purchaseRows.map(p => ({
+    id: p.id,
+    date: (p.created_at || '').slice(0, 10) || 'Hoy',
+    cents: Number(p.amount_cents || 0),
+    points: Number(p.points_earned || 0),
+    voided: Boolean(p.voided)
+  }));
+
+  const redemptions = redemptionRows.map(r => ({
+    id: r.id,
+    date: (r.created_at || '').slice(0, 10) || 'Hoy',
+    name: r.reward_name || 'Premio',
+    cost: Number(r.points_cost || 0)
+  }));
+
+  const fallbackMoves = moves.length
+    ? moves
+    : [
+        ...purchases.map(p => ({ id: `p-${p.id}`, date: p.date, reason: `Compra ${p.cents / 100}`, points: p.points })),
+        ...redemptions.map(r => ({ id: `r-${r.id}`, date: r.date, reason: `Canje: ${r.name}`, points: -Math.abs(r.cost) }))
+      ];
+
+  return { moves: fallbackMoves, purchases, redemptions };
 }
 
 async function api(action, payload = {}) {
@@ -246,24 +259,15 @@ async function api(action, payload = {}) {
       return { ok: true };
     }
 
-    case 'getStoreSettings': {
+    case 'getStoreSettings':
       return await fetchStoreSettingsOnce(Boolean(payload?.force));
-    }
 
     case 'config': {
       const patch = {};
-      if (typeof payload.delivery_phone === 'string') {
-        patch.delivery_phone = normalizePhone(payload.delivery_phone) || null;
-      }
-      if (typeof payload.deliveryPhone === 'string') {
-        patch.delivery_phone = normalizePhone(payload.deliveryPhone) || null;
-      }
-      if (typeof payload.business_name === 'string' && payload.business_name.trim()) {
-        patch.business_name = payload.business_name.trim();
-      }
-      if (typeof payload.alerts_muted === 'boolean') {
-        patch.alerts_muted = payload.alerts_muted;
-      }
+      if (typeof payload.delivery_phone === 'string') patch.delivery_phone = normalizePhone(payload.delivery_phone) || null;
+      if (typeof payload.deliveryPhone === 'string') patch.delivery_phone = normalizePhone(payload.deliveryPhone) || null;
+      if (typeof payload.business_name === 'string' && payload.business_name.trim()) patch.business_name = payload.business_name.trim();
+      if (typeof payload.alerts_muted === 'boolean') patch.alerts_muted = payload.alerts_muted;
 
       if (Object.keys(patch).length > 0) {
         if (currentUser?.id && patch.delivery_phone !== undefined && Object.keys(patch).length === 1) {
@@ -301,19 +305,16 @@ async function api(action, payload = {}) {
         safeSelect('orders?status=eq.pending&select=id&limit=50', []),
         safeSelect('password_reset_requests?status=eq.pending&select=id,phone&limit=50', [])
       ]);
-
-      const safeOrders = Array.isArray(pendingOrders) ? pendingOrders : [];
-      const safeResets = Array.isArray(pendingResets) ? pendingResets : [];
-      const ordersCount = safeOrders.length;
-      const resetsCount = safeResets.length;
+      const ordersCount = pendingOrders.length;
+      const resetsCount = pendingResets.length;
 
       return {
         muted: Boolean(settings.alerts_muted),
         campaignDue: false,
         pendingOrders: ordersCount,
         pendingResets: resetsCount,
-        orders: safeOrders,
-        resets: safeResets,
+        orders: pendingOrders,
+        resets: pendingResets,
         badges: {
           Dashboard: { count: 0 },
           Clientes: { count: 0 },
@@ -335,15 +336,11 @@ async function api(action, payload = {}) {
         safeSelect('point_moves?select=created_at,reason,points&order=created_at.desc&limit=30', [])
       ]);
 
-      const safeUsers = Array.isArray(users) ? users : [];
-      const safeOrders = Array.isArray(orders) ? orders : [];
-      const safeMoves = Array.isArray(moves) ? moves : [];
-
-      const totalRevenueCents = safeUsers.reduce((s, u) => s + Number(u.spend_cents || 0), 0);
-      const totalPoints = safeUsers.reduce((s, u) => s + Number(u.points || 0), 0);
+      const totalRevenueCents = users.reduce((s, u) => s + Number(u.spend_cents || 0), 0);
+      const totalPoints = users.reduce((s, u) => s + Number(u.points || 0), 0);
       const liabilityCents = totalPoints * 10;
 
-      const deliveries = safeOrders.map((o, i) => ({
+      const deliveries = orders.map((o, i) => ({
         id: o.id ?? i + 1,
         date: (o.created_at || '').slice(0, 10) || 'Hoy',
         customerName: o.customer_name || 'Cliente',
@@ -357,7 +354,7 @@ async function api(action, payload = {}) {
 
       return {
         stats: {
-          Clientes: safeUsers.length,
+          Clientes: users.length,
           Pedidos: pendingOrdersCount,
           'Puntos activos': totalPoints,
           Ingresos: `$${(totalRevenueCents / 100).toFixed(2)}`
@@ -365,13 +362,13 @@ async function api(action, payload = {}) {
         finance: {
           revenueCents: totalRevenueCents,
           liabilityCents,
-          clientBreakdown: safeUsers.map(u => ({
+          clientBreakdown: users.map(u => ({
             name: u.full_name || u.phone || 'Cliente',
             spendCents: Number(u.spend_cents || 0),
             points: Number(u.points || 0)
           }))
         },
-        activity: safeMoves.map(m => ({
+        activity: moves.map(m => ({
           date: (m.created_at || '').slice(0, 10) || 'Hoy',
           name: m.user_name || 'Cliente',
           reason: m.reason || 'Movimiento',
@@ -385,24 +382,20 @@ async function api(action, payload = {}) {
     case 'clients': {
       const q = String(payload.q || '').trim().toLowerCase().replace(/^#?client=/, '');
       const users = await safeSelect('users?select=id,full_name,phone,role,points,spend_cents&limit=100', []);
-      const safeUsers = Array.isArray(users) ? users : [];
       const filtered = q
-        ? safeUsers.filter(u =>
+        ? users.filter(u =>
             String(u.id || '').toLowerCase().includes(q) ||
             String(u.full_name || '').toLowerCase().includes(q) ||
             String(u.phone || '').toLowerCase().includes(q)
           )
-        : safeUsers;
+        : users;
       return filtered.map(u => ({ id: u.id, name: u.full_name || 'Cliente', phone: u.phone || '' }));
     }
 
     case 'client': {
       const rows = await safeSelect(`users?id=eq.${encodeURIComponent(payload.id)}&select=id,full_name,phone,points,spend_cents`, []);
       const u = rows[0] || {};
-      const moves = await safeSelect(
-        `point_moves?user_id=eq.${encodeURIComponent(payload.id)}&select=id,created_at,reason,points&order=created_at.desc&limit=30`,
-        []
-      );
+      const act = await loadUserActivity(payload.id);
       return {
         id: u.id,
         name: u.full_name || 'Cliente',
@@ -411,138 +404,75 @@ async function api(action, payload = {}) {
         spend: Number(u.spend_cents || 0),
         level: { name: 'Semilla', min: 0, perk: 'Acumula puntos' },
         rank: { topPct: 100, pos: 1, total: 1 },
-        purchases: [],
-        redemptions: [],
-        moves: moves.map(m => ({
-          id: m.id,
-          date: (m.created_at || '').slice(0, 10) || 'Hoy',
-          reason: m.reason || 'Movimiento',
-          points: Number(m.points || 0)
-        }))
+        purchases: act.purchases,
+        redemptions: act.redemptions,
+        moves: act.moves
       };
     }
 
     case 'purchase': {
       const amount = Number(payload.amount);
       const cents = Math.round(amount * 100);
-      if (!payload.id || !Number.isFinite(cents) || cents <= 0) {
-        throw new Error('Ingresa un importe válido mayor a $0.00.');
-      }
-
+      if (!payload.id || !Number.isFinite(cents) || cents <= 0) throw new Error('Ingresa un importe válido mayor a $0.00.');
       const res = await sbRpc('register_purchase', {
         p_user_id: payload.id,
         p_amount_cents: cents,
         p_idempotency_key: payload.key || null
       });
       const row = Array.isArray(res) ? res[0] : res;
-
       if (currentUser?.id === payload.id && row?.new_points !== undefined) {
         saveSession({ ...currentUser, points: Number(row.new_points) });
       }
-
       return { ok: true, ...row };
     }
 
     case 'reward': {
       const name = String(payload.name || '').trim();
       if (!name) throw new Error('Escribe el nombre del premio o canje.');
-
-      const cost = Math.max(0, Math.trunc(Number(payload.cost ?? 0)));
-      const stock = Math.max(0, Math.trunc(Number(payload.stock ?? 0)));
-      const active = payload.active === undefined
-        ? true
-        : (typeof payload.active === 'boolean' ? payload.active : Boolean(Number(payload.active)));
-
       const body = {
         name,
         info: String(payload.info || '').trim(),
-        cost,
-        stock,
-        active
+        cost: Math.max(0, Math.trunc(Number(payload.cost ?? 0))),
+        stock: Math.max(0, Math.trunc(Number(payload.stock ?? 0))),
+        active: payload.active === undefined ? true : (typeof payload.active === 'boolean' ? payload.active : Boolean(Number(payload.active)))
       };
-
-      if (payload.id) {
-        await sbFrom(`rewards?id=eq.${encodeURIComponent(payload.id)}`, {
-          method: 'PATCH',
-          body
-        });
-      } else {
-        await sbFrom('rewards', {
-          method: 'POST',
-          body
-        });
-      }
+      if (payload.id) await sbFrom(`rewards?id=eq.${encodeURIComponent(payload.id)}`, { method: 'PATCH', body });
+      else await sbFrom('rewards', { method: 'POST', body });
       return { ok: true };
     }
 
     case 'toggleReward': {
-      const rows = await safeSelect(
-        `rewards?id=eq.${encodeURIComponent(payload.id)}&select=id,active`,
-        []
-      );
+      const rows = await safeSelect(`rewards?id=eq.${encodeURIComponent(payload.id)}&select=id,active`, []);
       const current = rows[0];
       if (!current) throw new Error('Premio no encontrado.');
-
-      await sbFrom(`rewards?id=eq.${encodeURIComponent(payload.id)}`, {
-        method: 'PATCH',
-        body: { active: !Boolean(current.active) }
-      });
+      await sbFrom(`rewards?id=eq.${encodeURIComponent(payload.id)}`, { method: 'PATCH', body: { active: !Boolean(current.active) } });
       return { ok: true };
     }
 
-    case 'redeem': {
-      if (!currentUser?.id) throw new Error('Inicia sesión para canjear.');
+    case 'redeem':
+    case 'redeemFor': {
+      const userId = action === 'redeemFor' ? (payload.id ?? payload.userId) : currentUser?.id;
       const rewardId = payload.rewardId ?? payload.reward ?? payload.id;
+      if (!userId) throw new Error('Inicia sesión para canjear.');
       if (!rewardId) throw new Error('Selecciona un premio válido.');
 
-      const res = await sbRpc('redeem_reward', {
-        p_user_id: currentUser.id,
-        p_reward_id: rewardId
-      });
+      const res = await sbRpc('redeem_reward', { p_user_id: userId, p_reward_id: rewardId });
       const row = Array.isArray(res) ? res[0] : res;
-
-      if (row?.new_points !== undefined) {
-        saveSession({ ...currentUser, points: Number(row.new_points) });
-      }
-
-      return { ok: true, ...row };
-    }
-
-    case 'redeemFor': {
-      const userId = payload.id ?? payload.userId;
-      const rewardId = payload.reward ?? payload.rewardId;
-      if (!userId || !rewardId) throw new Error('Faltan datos para el canje.');
-
-      const res = await sbRpc('redeem_reward', {
-        p_user_id: userId,
-        p_reward_id: rewardId
-      });
-      const row = Array.isArray(res) ? res[0] : res;
-
       if (currentUser?.id === userId && row?.new_points !== undefined) {
         saveSession({ ...currentUser, points: Number(row.new_points) });
       }
-
       return { ok: true, ...row };
     }
 
     case 'campaignBatch': {
       const resets = await safeSelect('password_reset_requests?status=eq.pending&select=id,phone,status&limit=50', []);
-      const safeResets = Array.isArray(resets) ? resets : [];
       const todayDom = new Date().getDate();
       const days = [14, 28];
-
       return {
-        campaign: {
-          enabled: false,
-          cadence: 'biweekly',
-          days,
-          template: DEFAULT_TEMPLATE,
-          defaultTemplate: DEFAULT_TEMPLATE
-        },
+        campaign: { enabled: false, cadence: 'biweekly', days, template: DEFAULT_TEMPLATE, defaultTemplate: DEFAULT_TEMPLATE },
         todayDom,
         isScheduledDay: days.includes(todayDom),
-        outbox: safeResets.map((r, i) => ({
+        outbox: resets.map((r, i) => ({
           id: r.id ?? i + 1,
           name: 'Solicitud clave',
           toPhone: r.phone || '',
@@ -557,6 +487,7 @@ async function api(action, payload = {}) {
 
     case 'saveCampaign':
     case 'resetCampaignTemplate':
+    case 'retryCampaignMsg':
       return { ok: true };
 
     case 'enqueueCampaignToday':
@@ -565,52 +496,39 @@ async function api(action, payload = {}) {
     case 'runCampaignWorker':
       return { sent: 0, retried: 0, failed: 0 };
 
-    case 'retryCampaignMsg':
-      return { ok: true };
-
     case 'deliveryStatus': {
       const nextStatus = payload.status || 'sent';
       const updatedRows = await sbFrom(`orders?id=eq.${encodeURIComponent(payload.id)}`, {
         method: 'PATCH',
         body: { status: nextStatus }
       });
-
       const order = Array.isArray(updatedRows) ? updatedRows[0] : null;
       if (nextStatus === 'sent' && order?.user_id) {
         try {
           await sbFrom('point_moves', {
             method: 'POST',
-            body: {
-              user_id: order.user_id,
-              reason: `Tu pedido #${order.id} fue enviado por delivery ✔`,
-              points: 0
-            }
+            body: { user_id: order.user_id, reason: `Tu pedido #${order.id} fue enviado por delivery ✔`, points: 0 }
           });
-        } catch {
-          // Si point_moves exige points != 0 o RLS bloquea INSERT directo, no frenamos el envío
-        }
+        } catch {}
       }
       return { ok: true, order };
     }
 
     case 'home': {
-      const [settings, alerts, prodRows, ordRows, rewardRows] = await Promise.all([
+      const [settings, alerts, prodRows, ordRows, rewardRows, act] = await Promise.all([
         fetchStoreSettingsOnce(false),
         api('alertsSummary'),
         safeSelect('products?select=id,name,price_cents&limit=50', []),
         currentUser?.id
-          ? safeSelect(
-              `orders?user_id=eq.${encodeURIComponent(currentUser.id)}&select=id,created_at,items,total_cents,status&order=created_at.desc&limit=20`,
-              []
-            )
+          ? safeSelect(`orders?user_id=eq.${encodeURIComponent(currentUser.id)}&select=id,created_at,items,total_cents,status&order=created_at.desc&limit=20`, [])
           : Promise.resolve([]),
-        safeSelect('rewards?select=id,name,info,cost,stock,active&order=created_at.desc', [])
+        safeSelect('rewards?select=id,name,info,cost,stock,active&order=created_at.desc', []),
+        loadUserActivity(currentUser?.id)
       ]);
 
       const phone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
-      const safeProdRows = Array.isArray(prodRows) ? prodRows : [];
-      const menu = safeProdRows.length
-        ? safeProdRows.map((p, idx) => ({
+      const menu = prodRows.length
+        ? prodRows.map((p, idx) => ({
             id: p.id ?? `prod-${idx}`,
             name: p.name || p.title || 'Producto',
             desc: p.description || p.desc || '',
@@ -618,8 +536,7 @@ async function api(action, payload = {}) {
           }))
         : DEFAULT_MENU;
 
-      const safeOrdRows = Array.isArray(ordRows) ? ordRows : [];
-      const deliveries = safeOrdRows.map(o => ({
+      const deliveries = ordRows.map(o => ({
         id: o.id,
         date: (o.created_at || '').slice(0, 10) || 'Hoy',
         items: Array.isArray(o.items) ? o.items : [],
@@ -650,8 +567,9 @@ async function api(action, payload = {}) {
         rewards: mapRewardRows(rewardRows),
         promos: [],
         levels: DEFAULT_LEVELS,
-        moves: [],
-        purchases: []
+        moves: act.moves,
+        purchases: act.purchases,
+        redemptions: act.redemptions
       };
     }
 
@@ -664,40 +582,18 @@ async function api(action, payload = {}) {
     case 'profile': {
       if (!currentUser?.id) throw new Error('Inicia sesión para actualizar tu perfil');
       const nextName = String(payload.name ?? payload.fullName ?? '').trim();
-      if (nextName.length < 2) {
-        throw new Error('Ingresa tu nombre y apellido (mínimo 2 caracteres).');
-      }
-
+      if (nextName.length < 2) throw new Error('Ingresa tu nombre y apellido (mínimo 2 caracteres).');
       try {
-        await sbFrom(`users?id=eq.${encodeURIComponent(currentUser.id)}`, {
-          method: 'PATCH',
-          body: { full_name: nextName }
-        });
-      } catch {
-        // Si RLS bloquea UPDATE directo en users, mantenemos la sesión local
-      }
-
+        await sbFrom(`users?id=eq.${encodeURIComponent(currentUser.id)}`, { method: 'PATCH', body: { full_name: nextName } });
+      } catch {}
       const updated = { ...currentUser, name: nextName };
       saveSession(updated);
       return { ok: true, user: updated, name: nextName };
     }
 
     case 'activity':
-    case 'moves': {
-      if (!currentUser?.id) return { moves: [], purchases: [], redemptions: [] };
-      const rows = await safeSelect(
-        `point_moves?user_id=eq.${encodeURIComponent(currentUser.id)}&select=id,created_at,reason,points&order=created_at.desc&limit=30`,
-        []
-      );
-      const safeRows = Array.isArray(rows) ? rows : [];
-      const moves = safeRows.map(m => ({
-        id: m.id,
-        date: (m.created_at || '').slice(0, 10) || 'Hoy',
-        reason: m.reason || 'Movimiento',
-        points: Number(m.points || 0)
-      }));
-      return { moves, purchases: [], redemptions: [] };
-    }
+    case 'moves':
+      return await loadUserActivity(currentUser?.id);
 
     case 'toggleAlerts': {
       const current = await fetchStoreSettingsOnce(true);
@@ -736,12 +632,8 @@ async function api(action, payload = {}) {
       }
     }
 
-    case 'listPasswordResetRequests': {
-      return await safeSelect(
-        'password_reset_requests?status=eq.pending&select=id,user_id,phone,status&limit=50',
-        []
-      );
-    }
+    case 'listPasswordResetRequests':
+      return await safeSelect('password_reset_requests?status=eq.pending&select=id,user_id,phone,status&limit=50', []);
 
     case 'approvePasswordReset': {
       if (!currentUser?.id) throw new Error('Inicia sesión como administrador');
@@ -806,11 +698,7 @@ async function api(action, payload = {}) {
         payload.note ? `Nota: ${payload.note}` : ''
       ].filter(Boolean).join('\n');
 
-      return {
-        order: orderRow,
-        delivery_phone: targetPhone,
-        waUrl: buildWaUrl(targetPhone, text)
-      };
+      return { order: orderRow, delivery_phone: targetPhone, waUrl: buildWaUrl(targetPhone, text) };
     }
 
     case 'rate':
