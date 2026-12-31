@@ -56,12 +56,13 @@
 
   const QR_PENDING_KEY = 'grace_pending_qr_client';
   const NOTIFIED_DELIVERIES_KEY = 'grace_notified_deliveries_v1';
+  const DISMISSED_ALERTS_KEY = 'grace_dismissed_delivery_alerts_v1';
 
   let activeTab = 'Inicio';
   let homeData = null;
   let cart = {};
   let lastContainer = null;
-  let showFullMoves = false;
+  let showFullHistory = false;
   let pollTimer = null;
 
   let deliverySubmitting = false;
@@ -103,6 +104,22 @@
         box-shadow: 0 12px 26px rgba(43, 27, 18, 0.25);
         border: 1px solid rgba(255, 224, 178, 0.35);
         animation: graceAlertPulse 1.8s ease-in-out 2;
+      }
+      .grace-alert-actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .grace-accept-btn {
+        padding: 8px 14px;
+        border-radius: 10px;
+        border: none;
+        background: #fff8ee;
+        color: #2b1b12;
+        font-weight: 800;
+        font-size: 13px;
+        cursor: pointer;
       }
       @keyframes graceAlertPulse {
         0%, 100% { transform: scale(1); }
@@ -298,21 +315,35 @@
     return host === app || app.contains(host);
   }
 
-  function getNotifiedSet() {
+  function readStorageSet(key) {
     try {
-      const arr = JSON.parse(localStorage.getItem(NOTIFIED_DELIVERIES_KEY) || '[]');
-      return new Set(Array.isArray(arr) ? arr : []);
+      const arr = JSON.parse(localStorage.getItem(key) || '[]');
+      return new Set(Array.isArray(arr) ? arr.map(String) : []);
     } catch {
       return new Set();
     }
   }
 
-  function markNotified(id) {
-    const set = getNotifiedSet();
-    set.add(String(id));
+  function writeStorageSet(key, set) {
     try {
-      localStorage.setItem(NOTIFIED_DELIVERIES_KEY, JSON.stringify([...set].slice(-100)));
+      localStorage.setItem(key, JSON.stringify([...set].slice(-150)));
     } catch {}
+  }
+
+  function deliveryKey(d) {
+    return String(d?.id || `${d?.date || ''}-${d?.time || ''}-${d?.totalCents || 0}`);
+  }
+
+  function markNotified(id) {
+    const set = readStorageSet(NOTIFIED_DELIVERIES_KEY);
+    set.add(String(id));
+    writeStorageSet(NOTIFIED_DELIVERIES_KEY, set);
+  }
+
+  function dismissAlerts(ids) {
+    const set = readStorageSet(DISMISSED_ALERTS_KEY);
+    ids.forEach(id => set.add(String(id)));
+    writeStorageSet(DISMISSED_ALERTS_KEY, set);
   }
 
   function playAlertTone() {
@@ -367,14 +398,19 @@
     });
   }
 
+  function getPendingOnWayAlerts(data) {
+    const dismissed = readStorageSet(DISMISSED_ALERTS_KEY);
+    return getOnTheWayDeliveries(data).filter(d => !dismissed.has(deliveryKey(d)));
+  }
+
   function checkDeliveryNotifications(data) {
-    const onWay = getOnTheWayDeliveries(data);
-    if (!onWay.length) return;
-    const seen = getNotifiedSet();
-    const fresh = onWay.filter(d => !seen.has(String(d.id || `${d.date}-${d.totalCents}`)));
+    const pendingAlerts = getPendingOnWayAlerts(data);
+    if (!pendingAlerts.length) return;
+    const seen = readStorageSet(NOTIFIED_DELIVERIES_KEY);
+    const fresh = pendingAlerts.filter(d => !seen.has(deliveryKey(d)));
     if (!fresh.length) return;
 
-    fresh.forEach(d => markNotified(d.id || `${d.date}-${d.totalCents}`));
+    fresh.forEach(d => markNotified(deliveryKey(d)));
     const msg = '¡Tu delivery ya está en camino!';
     notify(msg);
     playAlertTone();
@@ -487,67 +523,62 @@
     });
   }
 
-  function buildInboxItems(data) {
-    const items = [];
-    const onWay = getOnTheWayDeliveries(data);
-    onWay.forEach(d => {
-      items.push({
-        date: d.date || 'Hoy',
-        title: 'Tu delivery ya está en camino',
-        meta: fmtMoney(d.totalCents),
-        highlight: true
-      });
-    });
+  function formatDateTime(d) {
+    const date = String(d?.date || '').trim();
+    const time = String(d?.time || d?.hour || '').trim();
+    if (date && time) return `${date} · ${time}`;
+    return date || time || 'Hoy';
+  }
 
-    const serverInbox = Array.isArray(data.inbox) ? data.inbox : [];
-    serverInbox.forEach(m => {
-      items.push({
-        date: m.date || 'Hoy',
-        title: m.title || m.message || 'Notificación',
-        meta: m.tag || '',
-        highlight: Boolean(m.unread)
-      });
-    });
+  function formatDeliveryItems(d) {
+    const items = Array.isArray(d?.items) ? d.items : [];
+    if (!items.length) return d?.reason || d?.name || 'Pedido';
+    return items.map(i => {
+      const qty = Number(i.qty || 1);
+      const name = i.name || 'Producto';
+      const unitPrice = i.priceCents != null ? ` (${fmtMoney(i.priceCents)} c/u)` : '';
+      return `${qty}x ${name}${unitPrice}`;
+    }).join(', ');
+  }
 
-    const moves = Array.isArray(data.moves) ? data.moves : [];
-    moves.forEach(m => {
-      const pts = Number(m.points || 0);
-      items.push({
-        date: m.date || 'Hoy',
-        title: m.reason || 'Movimiento',
-        meta: `${pts >= 0 ? '+' : ''}${pts} pts`,
-        highlight: false
-      });
-    });
-
-    return items;
+  function buildDetailedHistory(data) {
+    const deliveries = Array.isArray(data?.deliveries) ? data.deliveries : [];
+    return deliveries.map(d => ({
+      when: formatDateTime(d),
+      detail: formatDeliveryItems(d),
+      price: fmtMoney(d.totalCents),
+      status: String(d.status || '').toLowerCase() === 'sent' ? 'En camino' : 'Pendiente'
+    }));
   }
 
   function renderInboxCard(data) {
-    const allItems = buildInboxItems(data);
-    const visible = showFullMoves ? allItems : allItems.slice(0, 5);
+    const allItems = buildDetailedHistory(data);
+    const visible = showFullHistory ? allItems : allItems.slice(0, 5);
 
     const rows = visible.length
       ? visible.map(it => `
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid #eee;${it.highlight ? 'background:#fff8ec;padding-left:8px;padding-right:8px;border-radius:8px' : ''}">
-            <div>
-              <div style="color:#7a6a5e;font-size:12px">${esc(it.date)}</div>
-              <div style="color:#2b1b12;font-size:14px;font-weight:${it.highlight ? '700' : '500'}">${esc(it.title)}</div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid #eee">
+            <div style="min-width:0">
+              <div style="color:#7a6a5e;font-size:12px">${esc(it.when)}</div>
+              <div style="color:#2b1b12;font-size:14px;margin-top:2px">${esc(it.detail)}</div>
             </div>
-            <div style="white-space:nowrap;font-size:13px;color:#3b2314">${esc(it.meta)}</div>
+            <div style="text-align:right;white-space:nowrap;font-size:13px">
+              <div style="color:#2b1b12;font-weight:700">${esc(it.price)}</div>
+              <div style="color:#7a6a5e;font-size:12px;margin-top:2px">${esc(it.status)}</div>
+            </div>
           </div>
         `).join('')
-      : '<p style="color:#7a6a5e">Sin mensajes ni movimientos recientes.</p>';
+      : '<p style="color:#7a6a5e">Sin pedidos registrados todavía.</p>';
 
     const toggleBtn = allItems.length > 5
-      ? `<button type="button" class="grace-frame-btn" id="toggle-full-moves" style="margin-top:10px">${showFullMoves ? 'Ver solo últimos 5' : `Ver historial completo (${allItems.length})`}</button>`
+      ? `<button type="button" class="grace-frame-btn" id="toggle-full-history" style="margin-top:10px">${showFullHistory ? 'Ver solo últimos 5' : `Ver historial completo (${allItems.length})`}</button>`
       : '';
 
     return `
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
           <h3 style="margin:0">Bandeja de entrada</h3>
-          <small style="color:#7a6a5e">${showFullMoves ? 'Todo el historial' : 'Últimos 5'}</small>
+          <small style="color:#7a6a5e">${showFullHistory ? `Historial completo (${allItems.length})` : 'Últimos 5'}</small>
         </div>
         ${rows}
         ${toggleBtn}
@@ -555,46 +586,22 @@
     `;
   }
 
-  function renderDeliveryHistoryCard(data) {
-    const deliveries = Array.isArray(data.deliveries) ? data.deliveries : [];
-    const rows = deliveries.length
-      ? deliveries.map(d => {
-          const isSent = String(d.status || '').toLowerCase() === 'sent';
-          const statusLabel = isSent ? 'En camino / Enviado' : 'Pendiente';
-          const itemsText = Array.isArray(d.items) && d.items.length
-            ? d.items.map(i => `${i.qty || 1}x ${i.name || 'Producto'}`).join(', ')
-            : 'Pedido';
-          return `
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid #eee">
-              <div>
-                <div style="color:#7a6a5e;font-size:12px">${esc(d.date || 'Hoy')}</div>
-                <div style="color:#2b1b12;font-size:14px;margin-top:2px">${esc(itemsText)}</div>
-              </div>
-              <div style="text-align:right;white-space:nowrap;font-size:13px">
-                <div style="color:#2b1b12">${fmtMoney(d.totalCents)}</div>
-                <div style="color:${isSent ? '#1b6b3a' : '#7a6a5e'};font-weight:${isSent ? '700' : '400'};margin-top:2px">${esc(statusLabel)}</div>
-              </div>
-            </div>
-          `;
-        }).join('')
-      : '<p style="color:#7a6a5e">Aún no tienes pedidos de delivery registrados.</p>';
-
-    return `<div class="card"><h3 style="margin-bottom:6px">Historial de deliveries</h3>${rows}</div>`;
-  }
-
   function renderOnWayBanner(data) {
-    const onWay = getOnTheWayDeliveries(data);
-    if (!onWay.length) return '';
+    const pendingAlerts = getPendingOnWayAlerts(data);
+    if (!pendingAlerts.length) return '';
     const pushBtn = ('Notification' in window && Notification.permission !== 'granted')
       ? `<button type="button" class="grace-frame-btn" id="enable-push-btn">Activar aviso fuera de la app</button>`
       : '';
     return `
-      <div class="grace-alert-banner">
+      <div class="grace-alert-banner" id="delivery-on-way-banner">
         <div>
           <div style="font-weight:800;font-size:15px">🛵 ¡Tu delivery ya está en camino!</div>
-          <small style="opacity:0.92">${onWay.length} pedido(s) marcado(s) como enviado(s).</small>
+          <small style="opacity:0.92">${pendingAlerts.length} pedido(s) marcado(s) como enviado(s).</small>
         </div>
-        ${pushBtn}
+        <div class="grace-alert-actions">
+          ${pushBtn}
+          <button type="button" class="grace-accept-btn" id="accept-delivery-alert">Aceptar</button>
+        </div>
       </div>
     `;
   }
@@ -611,7 +618,6 @@
         <p style="margin:0"><small>${next ? `Te faltan ${missing} pts para subir a ${esc(next.name)}.` : '¡Has alcanzado el nivel máximo!'}</small></p>
       </div>
       ${renderInboxCard(data)}
-      ${renderDeliveryHistoryCard(data)}
       <div class="card">
         <h3>Accesos rápidos</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
@@ -849,6 +855,15 @@
   function bindEvents(container, data) {
     bindCardTilt(container);
 
+    const acceptBtn = container.querySelector('#accept-delivery-alert');
+    if (acceptBtn) {
+      acceptBtn.onclick = () => {
+        const ids = getPendingOnWayAlerts(data).map(deliveryKey);
+        dismissAlerts(ids);
+        renderClientView(container);
+      };
+    }
+
     const pushBtn = container.querySelector('#enable-push-btn');
     if (pushBtn) {
       pushBtn.onclick = async () => {
@@ -859,10 +874,10 @@
       };
     }
 
-    const toggleMovesBtn = container.querySelector('#toggle-full-moves');
-    if (toggleMovesBtn) {
-      toggleMovesBtn.onclick = () => {
-        showFullMoves = !showFullMoves;
+    const toggleHistoryBtn = container.querySelector('#toggle-full-history');
+    if (toggleHistoryBtn) {
+      toggleHistoryBtn.onclick = () => {
+        showFullHistory = !showFullHistory;
         renderClientView(container);
       };
     }
