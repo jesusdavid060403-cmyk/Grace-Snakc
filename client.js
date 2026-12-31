@@ -379,8 +379,17 @@
     }
   }
 
-  function cleanupClientChrome() {
-    document.querySelectorAll('.grace-tabs-bar, #client-panel-root').forEach(el => el.remove());
+  function cleanupClientChrome(keepHost = null) {
+    document.querySelectorAll('.grace-tabs-bar').forEach(bar => {
+      if (!keepHost || bar.parentElement !== keepHost) {
+        bar.remove();
+      }
+    });
+    document.querySelectorAll('#client-panel-root').forEach(panel => {
+      if (!keepHost || panel.parentElement !== keepHost) {
+        panel.remove();
+      }
+    });
   }
 
   function isLoginVisible(host) {
@@ -391,6 +400,13 @@
     return rect.width > 0 && rect.height > 0;
   }
 
+  function hasShellNav(host) {
+    const app = document.querySelector('#app');
+    if (!app) return false;
+    if (!app.querySelector(':scope > nav')) return false;
+    return host === app || app.contains(host);
+  }
+
   async function handleLogout() {
     if (gyroHandler) {
       window.removeEventListener('deviceorientation', gyroHandler);
@@ -399,7 +415,8 @@
     }
 
     homeData = null;
-    cleanupClientChrome();
+    cart = {};
+    cleanupClientChrome(null);
 
     const headerLogout = Array.from(document.querySelectorAll('header button, nav button'))
       .find(btn => btn.textContent?.trim().toLowerCase() === 'salir');
@@ -460,10 +477,14 @@
     const host = getHostContainer(container);
     if (!host) return null;
     lastContainer = host;
+    cleanupClientChrome(host);
 
-    let tabsBar = host.querySelector(':scope > .grace-tabs-bar');
-    if (!tabsBar) {
-      tabsBar = renderTabs(host);
+    const shellManaged = hasShellNav(host);
+    const existingBar = host.querySelector(':scope > .grace-tabs-bar');
+    if (shellManaged) {
+      if (existingBar) existingBar.remove();
+    } else if (!existingBar) {
+      const tabsBar = renderTabs(host);
       host.insertBefore(tabsBar, host.firstChild);
     }
 
@@ -1030,7 +1051,14 @@
 
     container.querySelectorAll('[data-go-tab]').forEach(btn => {
       btn.onclick = () => {
-        activeTab = btn.dataset.goTab;
+        const targetTab = btn.dataset.goTab;
+        const shellNavBtn = Array.from(document.querySelectorAll('#app > nav button'))
+          .find(b => b.textContent?.trim().startsWith(targetTab));
+        if (shellNavBtn) {
+          shellNavBtn.click();
+          return;
+        }
+        activeTab = targetTab;
         renderClientView(container);
       };
     });
@@ -1173,7 +1201,7 @@
     const host = getHostContainer(container);
     if (!host) return;
     if (isLoginVisible(host)) {
-      cleanupClientChrome();
+      cleanupClientChrome(null);
       return;
     }
 
@@ -1226,7 +1254,7 @@
     const host = getHostContainer(container);
     if (!host) return null;
     if (isLoginVisible(host)) {
-      cleanupClientChrome();
+      cleanupClientChrome(null);
       return null;
     }
 
@@ -1242,7 +1270,7 @@
       return homeData;
     } catch (err) {
       homeData = null;
-      cleanupClientChrome();
+      cleanupClientChrome(null);
       notify(err.message || 'Error cargando el panel del cliente.');
       return null;
     }
@@ -1252,7 +1280,7 @@
     activeTab = resolveTab(tabName);
     const host = getHostContainer(root && root.nodeType === 1 ? root : lastContainer);
     if (isLoginVisible(host)) {
-      cleanupClientChrome();
+      cleanupClientChrome(null);
       return;
     }
 
@@ -1278,6 +1306,7 @@
     tabs: TABS,
     view,
     render: loadAndRenderClient,
+    clearCart: () => { cart = {}; },
     home: (root, data) => renderTabInto('Inicio', root, data),
     menu: (root, data) => renderTabInto('Menú y Delivery', root, data),
     card: (root, data) => renderTabInto('Mi tarjeta', root, data),
@@ -1289,6 +1318,10 @@
     redeem: (rewardId, root) => openConfirmRedeem(rewardId, root || lastContainer),
     logout: handleLogout
   };
+
+  window.client = clientApi;
+  window.renderClient = loadAndRenderClient;
+})();
 
   window.client = clientApi;
   window.renderClient = loadAndRenderClient;
