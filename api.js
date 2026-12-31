@@ -490,6 +490,42 @@ async function api(action, payload = {}) {
       return { ok: true };
     }
 
+    case 'redeem': {
+      if (!currentUser?.id) throw new Error('Inicia sesión para canjear.');
+      const rewardId = payload.rewardId ?? payload.reward ?? payload.id;
+      if (!rewardId) throw new Error('Selecciona un premio válido.');
+
+      const res = await sbRpc('redeem_reward', {
+        p_user_id: currentUser.id,
+        p_reward_id: rewardId
+      });
+      const row = Array.isArray(res) ? res[0] : res;
+
+      if (row?.new_points !== undefined) {
+        saveSession({ ...currentUser, points: Number(row.new_points) });
+      }
+
+      return { ok: true, ...row };
+    }
+
+    case 'redeemFor': {
+      const userId = payload.id ?? payload.userId;
+      const rewardId = payload.reward ?? payload.rewardId;
+      if (!userId || !rewardId) throw new Error('Faltan datos para el canje.');
+
+      const res = await sbRpc('redeem_reward', {
+        p_user_id: userId,
+        p_reward_id: rewardId
+      });
+      const row = Array.isArray(res) ? res[0] : res;
+
+      if (currentUser?.id === userId && row?.new_points !== undefined) {
+        saveSession({ ...currentUser, points: Number(row.new_points) });
+      }
+
+      return { ok: true, ...row };
+    }
+
     case 'campaignBatch': {
       const resets = await safeSelect('password_reset_requests?status=eq.pending&select=id,phone,status&limit=50', []);
       const safeResets = Array.isArray(resets) ? resets : [];
@@ -783,7 +819,6 @@ async function api(action, payload = {}) {
     case 'togglePromo':
     case 'void':
     case 'bonus':
-    case 'redeemFor':
     case 'resetPassword':
     case 'reset':
       return { ok: true };
