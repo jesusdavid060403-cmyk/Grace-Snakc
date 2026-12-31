@@ -114,7 +114,12 @@ const admin = (() => {
       bonus: () => modal('Bonificación', [['points', 'Puntos', ''], ['reason', 'Motivo', '']], send('bonus', { id: selected })),
       give: id => modal('¿Canjear para este cliente?', [], send('redeemFor', { id: selected, reward: id })),
       pass: () => modal('Nueva contraseña temporal', [['password', 'Mínimo 8 caracteres', '']], send('resetPassword', { id: selected })),
-      sent: async id => { await api('deliveryStatus', { id, status: 'sent' }); toast('Marcado como enviado y notificado al cliente ✔'); await redraw(); },
+      sent: async id => {
+        const res = await api('deliveryStatus', { id, status: 'sent' });
+        const ptsText = typeof res?.pointsAwarded === 'number' ? ` (+${res.pointsAwarded} pts)` : '';
+        toast(`Marcado como enviado y notificado al cliente${ptsText} ✔`);
+        await redraw();
+      },
       demo: () => modal('Se borrará TODO y volverán los datos demo', [], async () => { await api('reset', { demo: true }); location.reload(); }),
       empty: () => modal('Se borrarán TODOS los clientes y registros', [], async () => { await api('reset', { demo: false }); location.reload(); })
     };
