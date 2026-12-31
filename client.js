@@ -63,6 +63,10 @@
   let gyroEnabled = false;
   let gyroHandler = null;
 
+  let deliverySubmitting = false;
+  let lastDeliveryKey = '';
+  let lastDeliveryTime = 0;
+
   function ensureTechCardStyles() {
     if (document.getElementById('grace-qr-tech-styles')) return;
     const style = document.createElement('style');
@@ -165,7 +169,12 @@
         box-shadow: 0 10px 20px rgba(43, 27, 18, 0.22);
         transition: transform 160ms ease, box-shadow 180ms ease;
       }
-      .grace-btn-primary:hover {
+      .grace-btn-primary:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+        transform: none;
+      }
+      .grace-btn-primary:hover:not(:disabled) {
         transform: translateY(-1px);
         box-shadow: 0 12px 24px rgba(43, 27, 18, 0.28);
       }
@@ -324,6 +333,7 @@
     if (id) {
       try {
         sessionStorage.setItem(QR_PENDING_KEY, id);
+        localStorage.setItem(QR_PENDING_KEY, id);
       } catch {}
     }
   }
@@ -356,6 +366,30 @@
     return { theme, frame };
   }
 
+  function getHostContainer(container) {
+    return container || lastContainer || document.querySelector('#view') || document.querySelector('main') || document.body;
+  }
+
+  function getPanelRoot(container) {
+    const host = getHostContainer(container);
+    if (!host) return null;
+    lastContainer = host;
+
+    let tabsEl = host.querySelector(':scope > .grace-tabs');
+    if (!tabsEl) {
+      tabsEl = renderTabs(host);
+      host.insertBefore(tabsEl, host.firstChild);
+    }
+
+    let panel = host.querySelector(':scope > #client-panel-root');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'client-panel-root';
+      host.appendChild(panel);
+    }
+    return panel;
+  }
+
   function renderTabs(container) {
     ensureTechCardStyles();
     const nav = document.createElement('div');
@@ -372,6 +406,14 @@
       nav.appendChild(btn);
     });
     return nav;
+  }
+
+  function syncTabsActiveState(host) {
+    const nav = host.querySelector(':scope > .grace-tabs');
+    if (!nav) return;
+    nav.querySelectorAll('button').forEach(btn => {
+      btn.className = btn.textContent === activeTab ? '' : 's';
+    });
   }
 
   function renderDeliveryHistoryCard(data) {
@@ -954,6 +996,8 @@
     if (deliveryForm) {
       deliveryForm.onsubmit = async e => {
         e.preventDefault();
+        if (deliverySubmitting) return;
+
         const menu = Array.isArray(data.menu) ? data.menu : [];
         const items = menu
           .filter(m => (cart[m.id] || 0) > 0)
@@ -964,19 +1008,44 @@
         }
 
         const fd = new FormData(deliveryForm);
+        const fullName = String(fd.get('fullName') || '').trim();
+        const address = String(fd.get('address') || '').trim();
+        const note = String(fd.get('note') || '').trim();
+
+        const fingerprint = JSON.stringify({ clientId: data.id, fullName, address, note, items });
+        const now = Date.now();
+        if (fingerprint === lastDeliveryKey && now - lastDeliveryTime < 5000) {
+          return;
+        }
+
+        const submitBtn = deliveryForm.querySelector('button[type="submit"]');
+        deliverySubmitting = true;
+        if (submitBtn) submitBtn.disabled = true;
+
         try {
+          const requestId = window.crypto?.randomUUID
+            ? window.crypto.randomUUID()
+            : `dlv_${now}_${Math.random().toString(36).slice(2, 8)}`;
+
           const res = await api('delivery', {
-            fullName: String(fd.get('fullName') || '').trim(),
-            address: String(fd.get('address') || '').trim(),
-            note: String(fd.get('note') || '').trim(),
-            items
+            fullName,
+            address,
+            note,
+            items,
+            requestId
           });
+
+          lastDeliveryKey = fingerprint;
+          lastDeliveryTime = Date.now();
           cart = {};
           notify('Pedido registrado.');
           if (res?.waUrl) window.open(res.waUrl, '_blank', 'noopener,noreferrer');
           await loadAndRenderClient(container);
         } catch (err) {
           notify(err.message || 'No se pudo enviar el pedido.');
+        } finally {
+          deliverySubmitting = false;
+          if (submitBtn) submitBtn.disabled = false;
         }
       };
     }
@@ -1002,54 +1071,66 @@
   }
 
   function renderClientView(container) {
-    const target = container || lastContainer || document.querySelector('#view') || document.querySelector('main') || document.body;
-    if (!target || !homeData) return;
-    lastContainer = target;
-    target.innerHTML = '';
-    target.appendChild(renderTabs(target));
+    const host = getHostContainer(container);
+    const panel = getPanelRoot(host);
+    if (!host || !panel) return;
 
-    const body = document.createElement('div');
-    switch (activeTab) {
-      case 'Inicio':
-        body.innerHTML = renderInicio(homeData);
-        break;
-      case 'Menú y Delivery':
-        body.innerHTML = renderMenuAndDelivery(homeData);
-        break;
-      case 'Mi tarjeta':
-        body.innerHTML = renderMiTarjeta(homeData);
-        break;
-      case 'Mis puntos':
-        body.innerHTML = renderMisPuntos(homeData);
-        break;
-      case 'Mis niveles':
-        body.innerHTML = renderMisNiveles(homeData);
-        break;
-      case 'Recompensas':
-        body.innerHTML = renderRecompensas(homeData);
-        break;
-      case 'Mi actividad':
-        body.innerHTML = renderMiActividad(homeData);
-        break;
-      case 'Mi perfil':
-        body.innerHTML = renderMiPerfil(homeData);
-        break;
-      default:
-        body.innerHTML = renderInicio(homeData);
+    syncTabsActiveState(host);
+
+    if (!homeData) {
+      panel.innerHTML = '<div class="card"><p>Cargando panel...</p></div>';
+      return;
     }
 
-    target.appendChild(body);
-    bindEvents(target, homeData);
+    let html = '';
+    switch (activeTab) {
+      case 'Inicio':
+        html = renderInicio(homeData);
+        break;
+      case 'Menú y Delivery':
+        html = renderMenuAndDelivery(homeData);
+        break;
+      case 'Mi tarjeta':
+        html = renderMiTarjeta(homeData);
+        break;
+      case 'Mis puntos':
+        html = renderMisPuntos(homeData);
+        break;
+      case 'Mis niveles':
+        html = renderMisNiveles(homeData);
+        break;
+      case 'Recompensas':
+        html = renderRecompensas(homeData);
+        break;
+      case 'Mi actividad':
+        html = renderMiActividad(homeData);
+        break;
+      case 'Mi perfil':
+        html = renderMiPerfil(homeData);
+        break;
+      default:
+        html = renderInicio(homeData);
+    }
+
+    panel.innerHTML = html;
+    bindEvents(host, homeData);
   }
 
   async function loadAndRenderClient(container) {
-    const target = container || lastContainer || document.querySelector('#view') || document.querySelector('main') || document.body;
+    const host = getHostContainer(container);
+    const panel = getPanelRoot(host);
+    if (panel && !homeData) {
+      panel.innerHTML = '<div class="card"><p>Cargando panel...</p></div>';
+    }
     try {
       captureHashClientIfPresent();
       homeData = await api('home');
-      renderClientView(target);
+      renderClientView(host);
       return homeData;
     } catch (err) {
+      if (panel) {
+        panel.innerHTML = '<div class="card"><p>No se pudo cargar el panel del cliente.</p></div>';
+      }
       notify(err.message || 'Error cargando el panel del cliente.');
       return null;
     }
@@ -1057,22 +1138,17 @@
 
   async function renderTabInto(tabName, root, payload) {
     activeTab = resolveTab(tabName);
-    const target =
-      (root && root.nodeType === 1 ? root : null) ||
-      lastContainer ||
-      document.querySelector('#view') ||
-      document.querySelector('main') ||
-      document.body;
+    const host = getHostContainer(root && root.nodeType === 1 ? root : lastContainer);
 
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
       homeData = { ...(homeData || {}), ...payload };
     }
 
     if (!homeData) {
-      await loadAndRenderClient(target);
+      await loadAndRenderClient(host);
       return;
     }
-    renderClientView(target);
+    renderClientView(host);
   }
 
   function view(tabOrRoot, maybeData) {
