@@ -4,9 +4,12 @@ const norm = v => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '
 const money = c => '$' + (Number(c || 0) / 100).toFixed(2);
 const card = (h, b, id = '') => `<section class="card"${id ? ` id="${id}"` : ''}><h3>${h}</h3>${b}</section>`;
 const btn = (a, t, id = '', c = '') => `<button class="${c}" data-a="${a}" data-id="${id}">${t}</button>`;
-const table = (h, rows) => rows.length
-  ? `<div class="scroll"><table><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join('')}</tr>`).join('')}</table></div>`
-  : '<p>Sin registros.</p>';
+const table = (h, rows) => {
+  const safeRows = Array.isArray(rows) ? rows : [];
+  return safeRows.length
+    ? `<div class="scroll"><table><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${safeRows.map(r => `<tr>${(Array.isArray(r) ? r : []).map(x => `<td>${x}</td>`).join('')}</tr>`).join('')}</table></div>`
+    : '<p>Sin registros.</p>';
+};
 
 function toast(t) {
   const e = $('#toast');
@@ -17,10 +20,17 @@ function toast(t) {
   toast.t = setTimeout(() => { e.className = ''; }, 2800);
 }
 
-const activity = s =>
-  card('Compras', table(['Fecha', 'Importe', 'Puntos', 'Estado'], s.purchases.map(p => [p.date, money(p.cents), p.points, p.voided ? 'Anulada' : 'Válida']))) +
-  card('Canjes', table(['Fecha', 'Recompensa', 'Puntos'], s.redemptions.map(r => [r.date, esc(r.name), r.cost]))) +
-  card('Movimientos', table(['Fecha', 'Motivo', 'Puntos'], s.moves.map(m => [m.date, esc(m.reason), m.points])));
+const activity = s => {
+  const purchases = Array.isArray(s?.purchases) ? s.purchases : [];
+  const redemptions = Array.isArray(s?.redemptions) ? s.redemptions : [];
+  const moves = Array.isArray(s?.moves) ? s.moves : [];
+
+  return (
+    card('Compras', table(['Fecha', 'Importe', 'Puntos', 'Estado'], purchases.map(p => [p.date, money(p.cents), p.points, p.voided ? 'Anulada' : 'Válida']))) +
+    card('Canjes', table(['Fecha', 'Recompensa', 'Puntos'], redemptions.map(r => [r.date, esc(r.name), r.cost]))) +
+    card('Movimientos', table(['Fecha', 'Motivo', 'Puntos'], moves.map(m => [m.date, esc(m.reason), m.points])))
+  );
+};
 
 const progress = s => {
   const lvl = s.level || { name: 'Semilla', perk: 'Acumula puntos', min: 0 };
