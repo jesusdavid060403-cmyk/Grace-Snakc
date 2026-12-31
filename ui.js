@@ -145,7 +145,8 @@ const graceState = {
   actions: {},
   registering: false,
   busy: false,
-  tourRunning: false
+  tourRunning: false,
+  pendingClientId: null
 };
 
 const head = right => `<header><span><b>GRACE</b> Snacks</span><div class="head-actions">${right}</div></header>`;
@@ -224,6 +225,19 @@ async function runRoleTour(area, currentUser) {
   } finally { graceState.tourRunning = false; }
 }
 
+function applyQrHashNavigation(currentUser) {
+  const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const qrClientId = hashParams.get('client');
+  if (!qrClientId) return;
+  if (currentUser?.role === 'admin') {
+    graceState.tab = 'Clientes';
+    admin.openClient?.(qrClientId);
+    graceState.pendingClientId = null;
+  } else {
+    graceState.pendingClientId = qrClientId;
+  }
+}
+
 async function draw(fromTour = false) {
   if (!fromTour) { stopTour(); graceState.tourRunning = false; }
   const app = $('#app');
@@ -250,6 +264,11 @@ async function draw(fromTour = false) {
       try {
         graceState.user = await api(graceState.registering ? 'register' : 'login', Object.fromEntries(new FormData(e.target)));
         graceState.tab = graceState.user.role === 'admin' ? 'Dashboard' : 'Inicio';
+        if (graceState.user.role === 'admin' && graceState.pendingClientId) {
+          graceState.tab = 'Clientes';
+          admin.openClient?.(graceState.pendingClientId);
+          graceState.pendingClientId = null;
+        }
         await draw(false);
         if (graceState.user.mustChangePassword) openForceChangePasswordModal();
       } catch (x) {
@@ -267,7 +286,9 @@ async function draw(fromTour = false) {
 
   const navHtml = area.tabs.map(t => {
     const b = !muted && badges[t];
-    const pill = b ? `<span class="nav-badge ${b.alert ? 'alert' : ''}">${esc(b.count)}</span>` : '';
+    const pill = b && Number(b.count) > 0
+      ? `<span class="nav-badge ${b.alert ? 'alert' : ''}">${esc(b.count)}</span>`
+      : '';
     return `<button class="${t === graceState.tab ? 'on' : 's'}" data-a="tab" data-id="${t}">${t}${pill}</button>`;
   }).join('');
 
@@ -304,8 +325,14 @@ async function start() {
   } catch {
     graceState.user = null;
   }
+  applyQrHashNavigation(graceState.user);
   await draw(false);
 }
+
+window.addEventListener('hashchange', async () => {
+  applyQrHashNavigation(graceState.user);
+  if (graceState.user) await draw(false);
+});
 
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]');
