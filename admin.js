@@ -2,6 +2,7 @@ const admin = (() => {
   const tabs = ['Dashboard', 'Clientes', 'Deliveries', 'Campañas', 'Reportes', 'Niveles', 'Recompensas', 'Promociones', 'Datos'];
   let selected = null, query = '';
   const clear = () => { selected = null; };
+  const openClient = id => { selected = id || null; };
 
   const tourSteps = [
     { tab: 'Dashboard', selector: '.grid', title: 'Dashboard y finanzas', body: 'Compara ingresos, puntos canjeados y pasivo pendiente en puntos para no gastar de más.' },
@@ -29,12 +30,42 @@ const admin = (() => {
     </div>`;
   }
 
+  function buildClientQrUrl(clientId) {
+    const base = `${location.origin}${location.pathname}`;
+    return `${base}#client=${encodeURIComponent(String(clientId || ''))}`;
+  }
+
+  function qrCard(clientId, clientName) {
+    const qrTarget = buildClientQrUrl(clientId);
+    const qrImg = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(qrTarget)}`;
+    return card(
+      'Código QR del cliente',
+      `<div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+        <img src="${esc(qrImg)}" alt="QR de ${esc(clientName || 'Cliente')}" width="180" height="180" style="border-radius:8px;border:1px solid #eadfce;background:#fff;padding:6px">
+        <div style="flex:1;min-width:220px">
+          <p><small>Al escanear este QR se abre directamente la ficha de este cliente en la app.</small></p>
+          <p><code style="word-break:break-all">${esc(qrTarget)}</code></p>
+          <p>${btn('copyQr', 'Copiar enlace QR', qrTarget, 's')}</p>
+        </div>
+      </div>`
+    );
+  }
+
   async function view(tab, redraw) {
     const activeTab = tabs.includes(tab) ? tab : 'Dashboard';
     const c = await api('config');
     const alerts = await api('alertsSummary');
-    const badges = alerts?.badges || {};
-    const send = (name, body) => async f => { await api(name, { ...body, ...f }); await redraw(); };
+    const rawBadges = alerts?.badges || {};
+    const badges = {
+      ...rawBadges,
+      Dashboard: { count: 0 },
+      Clientes: { count: 0 }
+    };
+
+    const send = (name, body) => async f => {
+      await api(name, { ...body, ...f });
+      await redraw();
+    };
     const fields = (labels, item) => Object.entries(labels).map(([k, l]) => [k, l, item[k]]);
     const edit = (kind, title, labels, item) => modal(title, fields(labels, item), send(kind, { id: item.id }));
 
@@ -42,6 +73,14 @@ const admin = (() => {
       open: async id => { selected = id; await redraw(); },
       back: async () => { selected = null; await redraw(); },
       printPdf: () => { window.print(); },
+      copyQr: async url => {
+        try {
+          await navigator.clipboard?.writeText(url || '');
+          toast('Enlace QR copiado ✔');
+        } catch {
+          toast('Copia el enlace manualmente desde la ficha');
+        }
+      },
       level: id => edit('level', 'Nivel', { name: 'Nombre', min: 'Desde (centavos)', perk: 'Beneficio' }, (c.levels || []).find(x => x.id == id) || { name: '', min: 0, perk: '' }),
       rate: () => modal('Puntos por $1', [['rate', 'Puntos', c.rate]], send('rate')),
       reward: id => edit('reward', 'Recompensa', { name: 'Nombre', info: 'Descripción', cost: 'Puntos', stock: 'Disponibles', active: 'Activa (1 sí, 0 no)' }, (c.rewards || []).find(x => x.id == id) || { active: 1 }),
@@ -64,22 +103,28 @@ const admin = (() => {
         toast('Mensaje devuelto a cola ✔');
         await redraw();
       },
-      buy: () => { const key = crypto.randomUUID(); modal('Registrar compra', [['amount', 'Importe en $', '']], send('purchase', { id: selected, key })); },
+      buy: () => {
+        const key = crypto.randomUUID();
+        modal('Registrar compra', [['amount', 'Importe en $', '']], async f => {
+          await api('purchase', { id: selected, key, amount: Number(f.amount) });
+          await redraw();
+        });
+      },
       void: id => modal('¿Anular esta compra?', [], send('void', { id })),
       bonus: () => modal('Bonificación', [['points', 'Puntos', ''], ['reason', 'Motivo', '']], send('bonus', { id: selected })),
       give: id => modal('¿Canjear para este cliente?', [], send('redeemFor', { id: selected, reward: id })),
       pass: () => modal('Nueva contraseña temporal', [['password', 'Mínimo 8 caracteres', '']], send('resetPassword', { id: selected })),
-      sent: async id => { await api('deliveryStatus', { id, status: 'sent' }); toast('Marcado como enviado'); await redraw(); },
+      sent: async id => { await api('deliveryStatus', { id, status: 'sent' }); toast('Marcado como enviado y notificado al cliente ✔'); await redraw(); },
       demo: () => modal('Se borrará TODO y volverán los datos demo', [], async () => { await api('reset', { demo: true }); location.reload(); }),
       empty: () => modal('Se borrarán TODOS los clientes y registros', [], async () => { await api('reset', { demo: false }); location.reload(); })
     };
 
-    const pendingDel = badges.Deliveries?.count || 0;
-    const banner = !alerts?.muted && (pendingDel || alerts?.campaignDue)
+    const pendingDel = Number(badges.Deliveries?.count || 0);
+    const banner = !alerts?.muted && (pendingDel > 0 || alerts?.campaignDue)
       ? `<div class="alert-banner no-print"><div><b>Avisos del negocio:</b> ${[
-          pendingDel ? `${pendingDel} delivery(s) pendiente(s)` : '',
+          pendingDel > 0 ? `${pendingDel} delivery(s) pendiente(s)` : '',
           alerts?.campaignDue ? 'Hoy toca recordatorio de quincena/fin de mes' : ''
-        ].filter(Boolean).join(' · ')}</div>${btn('tab', pendingDel ? 'Ver Deliveries' : 'Ver Campañas', pendingDel ? 'Deliveries' : 'Campañas', 's')}</div>`
+        ].filter(Boolean).join(' · ')}</div>${btn('tab', pendingDel > 0 ? 'Ver Deliveries' : 'Ver Campañas', pendingDel > 0 ? 'Deliveries' : 'Campañas', 's')}</div>`
       : '';
 
     let html;
@@ -101,6 +146,7 @@ const admin = (() => {
       const s = await api('client', { id: selected });
       html = btn('back', '← Volver', '', 's') +
         card(esc(s.name), `<p>${esc(s.phone)}</p><div class="big">${s.balance} pts</div>${progress(s)}<p>${btn('buy', 'Registrar compra')}${btn('bonus', 'Bonificar', '', 's')}${btn('pass', 'Restablecer contraseña', '', 's')}</p>`) +
+        qrCard(s.id || selected, s.name) +
         card('Canjear', (c.rewards || []).filter(r => r.active && r.stock > 0).map(r => btn('give', `${esc(r.name)} (${r.cost})`, r.id, 's')).join('')) +
         card('Anular compra', (s.purchases || []).filter(p => !p.voided).map(p => btn('void', `#${p.id} · ${money(p.cents)}`, p.id, 's')).join('') || 'Nada que anular') +
         activity(s);
@@ -202,7 +248,7 @@ const admin = (() => {
       }
     };
   }
-  return { tabs, view, clear, tourSteps };
+  return { tabs, view, clear, openClient, tourSteps };
 })();
 
 window.admin = admin;
