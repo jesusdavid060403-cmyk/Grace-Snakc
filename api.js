@@ -187,12 +187,14 @@ async function patchStoreSettingsSafe(patch) {
 async function api(action, payload = {}) {
   switch (action) {
     case 'register': {
+      const cleanPhone = normalizePhone(payload.phone);
       const rows = await sbRpc('register_user', {
-        p_name: payload.name,
-        p_phone: payload.phone,
+        p_name: String(payload.name || '').trim(),
+        p_phone: cleanPhone || payload.phone,
         p_password: payload.password
       });
       const row = Array.isArray(rows) ? rows[0] : rows;
+      if (!row?.id) throw new Error('No se pudo completar el registro.');
       const userObj = {
         id: row.id,
         name: row.full_name,
@@ -207,7 +209,7 @@ async function api(action, payload = {}) {
 
     case 'login': {
       const rows = await sbRpc('login_user', {
-        p_phone: payload.phone,
+        p_phone: normalizePhone(payload.phone) || payload.phone,
         p_password: payload.password
       });
       const row = Array.isArray(rows) ? rows[0] : rows;
@@ -337,10 +339,12 @@ async function api(action, payload = {}) {
         status: o.status === 'sent' || o.status === 'sent_to_whatsapp' ? 'sent' : 'pending'
       }));
 
+      const pendingOrdersCount = deliveries.filter(d => d.status !== 'sent').length;
+
       return {
         stats: {
           Clientes: safeUsers.length,
-          Pedidos: safeOrders.length,
+          Pedidos: pendingOrdersCount,
           'Puntos activos': totalPoints,
           Ingresos: `$${(totalRevenueCents / 100).toFixed(2)}`
         },
@@ -365,11 +369,12 @@ async function api(action, payload = {}) {
     }
 
     case 'clients': {
-      const q = String(payload.q || '').trim().toLowerCase();
+      const q = String(payload.q || '').trim().toLowerCase().replace(/^#?client=/, '');
       const users = await safeSelect('users?select=id,full_name,phone,role,points,spend_cents&limit=100', []);
       const safeUsers = Array.isArray(users) ? users : [];
       const filtered = q
         ? safeUsers.filter(u =>
+            String(u.id || '').toLowerCase().includes(q) ||
             String(u.full_name || '').toLowerCase().includes(q) ||
             String(u.phone || '').toLowerCase().includes(q)
           )
@@ -378,18 +383,50 @@ async function api(action, payload = {}) {
     }
 
     case 'client': {
-      const rows = await safeSelect(`users?id=eq.${encodeURIComponent(payload.id)}&select=id,full_name,phone,points`, []);
+      const rows = await safeSelect(`users?id=eq.${encodeURIComponent(payload.id)}&select=id,full_name,phone,points,spend_cents`, []);
       const u = rows[0] || {};
+      const moves = await safeSelect(
+        `point_moves?user_id=eq.${encodeURIComponent(payload.id)}&select=id,created_at,reason,points&order=created_at.desc&limit=30`,
+        []
+      );
       return {
         id: u.id,
         name: u.full_name || 'Cliente',
         phone: u.phone || '',
         balance: Number(u.points || 0),
+        spend: Number(u.spend_cents || 0),
         level: { name: 'Semilla', min: 0, perk: 'Acumula puntos' },
         rank: { topPct: 100, pos: 1, total: 1 },
         purchases: [],
-        moves: []
+        redemptions: [],
+        moves: moves.map(m => ({
+          id: m.id,
+          date: (m.created_at || '').slice(0, 10) || 'Hoy',
+          reason: m.reason || 'Movimiento',
+          points: Number(m.points || 0)
+        }))
       };
+    }
+
+    case 'purchase': {
+      const amount = Number(payload.amount);
+      const cents = Math.round(amount * 100);
+      if (!payload.id || !Number.isFinite(cents) || cents <= 0) {
+        throw new Error('Ingresa un importe válido mayor a $0.00.');
+      }
+
+      const res = await sbRpc('register_purchase', {
+        p_user_id: payload.id,
+        p_amount_cents: cents,
+        p_idempotency_key: payload.key || null
+      });
+      const row = Array.isArray(res) ? res[0] : res;
+
+      if (currentUser?.id === payload.id && row?.new_points !== undefined) {
+        saveSession({ ...currentUser, points: Number(row.new_points) });
+      }
+
+      return { ok: true, ...row };
     }
 
     case 'campaignBatch': {
@@ -435,11 +472,28 @@ async function api(action, payload = {}) {
       return { ok: true };
 
     case 'deliveryStatus': {
-      await sbFrom(`orders?id=eq.${encodeURIComponent(payload.id)}`, {
+      const nextStatus = payload.status || 'sent';
+      const updatedRows = await sbFrom(`orders?id=eq.${encodeURIComponent(payload.id)}`, {
         method: 'PATCH',
-        body: { status: payload.status || 'sent' }
+        body: { status: nextStatus }
       });
-      return { ok: true };
+
+      const order = Array.isArray(updatedRows) ? updatedRows[0] : null;
+      if (nextStatus === 'sent' && order?.user_id) {
+        try {
+          await sbFrom('point_moves', {
+            method: 'POST',
+            body: {
+              user_id: order.user_id,
+              reason: `Tu pedido #${order.id} fue enviado por delivery ✔`,
+              points: 0
+            }
+          });
+        } catch {
+          // Si point_moves exige points != 0 o RLS bloquea INSERT directo, no frenamos el envío
+        }
+      }
+      return { ok: true, order };
     }
 
     case 'home': {
@@ -532,7 +586,7 @@ async function api(action, payload = {}) {
 
     case 'activity':
     case 'moves': {
-      if (!currentUser?.id) return { moves: [], purchases: [] };
+      if (!currentUser?.id) return { moves: [], purchases: [], redemptions: [] };
       const rows = await safeSelect(
         `point_moves?user_id=eq.${encodeURIComponent(currentUser.id)}&select=id,created_at,reason,points&order=created_at.desc&limit=30`,
         []
@@ -544,7 +598,7 @@ async function api(action, payload = {}) {
         reason: m.reason || 'Movimiento',
         points: Number(m.points || 0)
       }));
-      return { moves, purchases: [] };
+      return { moves, purchases: [], redemptions: [] };
     }
 
     case 'toggleAlerts': {
@@ -667,7 +721,6 @@ async function api(action, payload = {}) {
     case 'toggleReward':
     case 'promo':
     case 'togglePromo':
-    case 'purchase':
     case 'void':
     case 'bonus':
     case 'redeemFor':
