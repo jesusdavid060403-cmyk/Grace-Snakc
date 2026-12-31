@@ -95,6 +95,17 @@ function mapRewardRows(rows = []) {
   }));
 }
 
+function computeOrderTotalCents(order = {}) {
+  if (order.total_cents !== undefined && order.total_cents !== null && Number(order.total_cents) > 0) {
+    return Number(order.total_cents);
+  }
+  const items = Array.isArray(order.items) ? order.items : [];
+  return items.reduce(
+    (acc, i) => acc + Number(i.qty || 0) * Number(i.priceCents ?? i.price_cents ?? 0),
+    0
+  );
+}
+
 async function sbRpc(fn, params = {}) {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
     method: 'POST',
@@ -201,7 +212,7 @@ async function loadUserActivity(userId) {
   const fallbackMoves = moves.length
     ? moves
     : [
-        ...purchases.map(p => ({ id: `p-${p.id}`, date: p.date, reason: `Compra ${p.cents / 100}`, points: p.points })),
+        ...purchases.map(p => ({ id: `p-${p.id}`, date: p.date, reason: `Compra $${(p.cents / 100).toFixed(2)}`, points: p.points })),
         ...redemptions.map(r => ({ id: `r-${r.id}`, date: r.date, reason: `Canje: ${r.name}`, points: -Math.abs(r.cost) }))
       ];
 
@@ -332,10 +343,11 @@ async function api(action, payload = {}) {
     case 'dashboard': {
       const [users, orders, moves] = await Promise.all([
         safeSelect('users?select=id,full_name,phone,role,points,spend_cents&limit=100', []),
-        safeSelect('orders?select=id,created_at,customer_name,customer_phone,target_phone,items,address,status&order=created_at.desc&limit=50', []),
+        safeSelect('orders?select=id,user_id,created_at,customer_name,customer_phone,target_phone,items,total_cents,address,status&order=created_at.desc&limit=50', []),
         safeSelect('point_moves?select=created_at,reason,points&order=created_at.desc&limit=30', [])
       ]);
 
+      const usersById = new Map(users.map(u => [String(u.id), u]));
       const totalRevenueCents = users.reduce((s, u) => s + Number(u.spend_cents || 0), 0);
       const totalPoints = users.reduce((s, u) => s + Number(u.points || 0), 0);
       const liabilityCents = totalPoints * 10;
@@ -346,11 +358,27 @@ async function api(action, payload = {}) {
         customerName: o.customer_name || 'Cliente',
         phone: o.customer_phone || o.target_phone || '',
         items: Array.isArray(o.items) ? o.items : [],
+        totalCents: computeOrderTotalCents(o),
         address: o.address || '',
         status: o.status === 'sent' || o.status === 'sent_to_whatsapp' ? 'sent' : 'pending'
       }));
 
       const pendingOrdersCount = deliveries.filter(d => d.status !== 'sent').length;
+
+      const salesReport = orders
+        .filter(o => o.status === 'sent' || o.status === 'sent_to_whatsapp')
+        .map(o => {
+          const cents = computeOrderTotalCents(o);
+          const pts = Math.round((cents / 100) * 10);
+          return {
+            id: o.id,
+            date: (o.created_at || '').slice(0, 10) || 'Hoy',
+            client: o.customer_name || usersById.get(String(o.user_id))?.full_name || 'Cliente',
+            cents,
+            points: pts,
+            status: 'Enviado'
+          };
+        });
 
       return {
         stats: {
@@ -374,7 +402,7 @@ async function api(action, payload = {}) {
           reason: m.reason || 'Movimiento',
           points: Number(m.points || 0)
         })),
-        salesReport: [],
+        salesReport,
         deliveries
       };
     }
@@ -498,24 +526,104 @@ async function api(action, payload = {}) {
 
     case 'deliveryStatus': {
       const nextStatus = payload.status || 'sent';
-      const updatedRows = await sbFrom(`orders?id=eq.${encodeURIComponent(payload.id)}`, {
+      const orderId = payload.id;
+      if (!orderId) throw new Error('Falta el ID del pedido.');
+
+      const existingRows = await safeSelect(
+        `orders?id=eq.${encodeURIComponent(orderId)}&select=id,user_id,customer_name,items,total_cents,status,created_at`,
+        []
+      );
+      const prevOrder = existingRows[0] || null;
+      const alreadySent = prevOrder && (prevOrder.status === 'sent' || prevOrder.status === 'sent_to_whatsapp');
+
+      const updatedRows = await sbFrom(`orders?id=eq.${encodeURIComponent(orderId)}`, {
         method: 'PATCH',
         body: { status: nextStatus }
       });
-      const order = Array.isArray(updatedRows) ? updatedRows[0] : null;
-      if (nextStatus === 'sent' && order?.user_id) {
-        try {
-          await sbFrom('point_moves', {
-            method: 'POST',
-            body: { user_id: order.user_id, reason: `Tu pedido #${order.id} fue enviado por delivery ✔`, points: 0 }
-          });
-        } catch {}
+      const order = Array.isArray(updatedRows) ? (updatedRows[0] || prevOrder) : prevOrder;
+
+      let pointsAwarded = 0;
+      let purchaseRecorded = false;
+
+      if (nextStatus === 'sent' && order && !alreadySent) {
+        const totalCents = computeOrderTotalCents(order);
+        const settings = await fetchStoreSettingsOnce(false);
+        const rate = Number(settings.points_per_dollar ?? 10);
+        pointsAwarded = Math.max(0, Math.round((totalCents / 100) * rate));
+
+        if (order.user_id && totalCents > 0) {
+          let rpcOk = false;
+          try {
+            const rpcRes = await sbRpc('register_purchase', {
+              p_user_id: order.user_id,
+              p_amount_cents: totalCents,
+              p_idempotency_key: `delivery-${order.id}`
+            });
+            const row = Array.isArray(rpcRes) ? rpcRes[0] : rpcRes;
+            if (row && (row.new_points !== undefined || row.points_earned !== undefined)) {
+              rpcOk = true;
+              purchaseRecorded = true;
+              if (row.points_earned !== undefined) pointsAwarded = Number(row.points_earned);
+              if (currentUser?.id === order.user_id && row.new_points !== undefined) {
+                saveSession({ ...currentUser, points: Number(row.new_points) });
+              }
+            }
+          } catch {
+            rpcOk = false;
+          }
+
+          if (!rpcOk) {
+            try {
+              await sbFrom('purchases', {
+                method: 'POST',
+                body: {
+                  user_id: order.user_id,
+                  amount_cents: totalCents,
+                  points_earned: pointsAwarded,
+                  voided: false
+                }
+              });
+              purchaseRecorded = true;
+            } catch {}
+
+            try {
+              const uRows = await safeSelect(
+                `users?id=eq.${encodeURIComponent(order.user_id)}&select=id,points,spend_cents`,
+                []
+              );
+              const u = uRows[0];
+              if (u) {
+                const nextPoints = Number(u.points || 0) + pointsAwarded;
+                const nextSpend = Number(u.spend_cents || 0) + totalCents;
+                await sbFrom(`users?id=eq.${encodeURIComponent(order.user_id)}`, {
+                  method: 'PATCH',
+                  body: { points: nextPoints, spend_cents: nextSpend }
+                });
+                if (currentUser?.id === order.user_id) {
+                  saveSession({ ...currentUser, points: nextPoints });
+                }
+              }
+            } catch {}
+          }
+
+          try {
+            await sbFrom('point_moves', {
+              method: 'POST',
+              body: {
+                user_id: order.user_id,
+                reason: `Delivery #${order.id} enviado ($${(totalCents / 100).toFixed(2)})`,
+                points: pointsAwarded
+              }
+            });
+          } catch {}
+        }
       }
-      return { ok: true, order };
+
+      return { ok: true, order, pointsAwarded, purchaseRecorded };
     }
 
     case 'home': {
-      const [settings, alerts, prodRows, ordRows, rewardRows, act] = await Promise.all([
+      const [settings, alerts, prodRows, ordRows, rewardRows, act, userRows] = await Promise.all([
         fetchStoreSettingsOnce(false),
         api('alertsSummary'),
         safeSelect('products?select=id,name,price_cents&limit=50', []),
@@ -523,8 +631,17 @@ async function api(action, payload = {}) {
           ? safeSelect(`orders?user_id=eq.${encodeURIComponent(currentUser.id)}&select=id,created_at,items,total_cents,status&order=created_at.desc&limit=20`, [])
           : Promise.resolve([]),
         safeSelect('rewards?select=id,name,info,cost,stock,active&order=created_at.desc', []),
-        loadUserActivity(currentUser?.id)
+        loadUserActivity(currentUser?.id),
+        currentUser?.id
+          ? safeSelect(`users?id=eq.${encodeURIComponent(currentUser.id)}&select=id,points,spend_cents`, [])
+          : Promise.resolve([])
       ]);
+
+      const dbUser = userRows[0];
+      const livePoints = dbUser?.points !== undefined ? Number(dbUser.points) : Number(currentUser?.points ?? 0);
+      if (currentUser?.id && dbUser?.points !== undefined && livePoints !== Number(currentUser?.points ?? 0)) {
+        saveSession({ ...currentUser, points: livePoints });
+      }
 
       const phone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
       const menu = prodRows.length
@@ -540,7 +657,7 @@ async function api(action, payload = {}) {
         id: o.id,
         date: (o.created_at || '').slice(0, 10) || 'Hoy',
         items: Array.isArray(o.items) ? o.items : [],
-        totalCents: Number(o.total_cents ?? 0),
+        totalCents: computeOrderTotalCents(o),
         status: o.status === 'sent' || o.status === 'sent_to_whatsapp' ? 'sent' : 'pending'
       }));
 
@@ -552,7 +669,7 @@ async function api(action, payload = {}) {
         id: currentUser?.id ?? '',
         name: currentUser?.name || '',
         phone: currentUser?.phone || '',
-        balance: Number(currentUser?.points ?? 0),
+        balance: livePoints,
         businessName: settings.business_name || 'GRACE Snacks',
         deliveryPhone: phone,
         storePhone: phone,
@@ -648,73 +765,4 @@ async function api(action, payload = {}) {
     case 'changePassword': {
       if (!currentUser?.id) throw new Error('Inicia sesión para cambiar la contraseña');
       await sbRpc('change_my_password', {
-        p_user_id: currentUser.id,
-        p_current_password: payload.currentPassword,
-        p_new_password: payload.newPassword
-      });
-      const updated = { ...currentUser, mustChangePassword: false };
-      saveSession(updated);
-      return { ok: true, user: updated };
-    }
-
-    case 'delivery':
-    case 'createOrder': {
-      if (!currentUser?.id) throw new Error('Inicia sesión para enviar el pedido');
-      const settings = await fetchStoreSettingsOnce(false);
-      const targetPhone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
-      const items = Array.isArray(payload.items) ? payload.items : [];
-      const totalCents = Number(
-        payload.total_cents ??
-        items.reduce((acc, i) => acc + Number(i.qty || 0) * Number(i.priceCents ?? i.price_cents ?? 0), 0)
-      );
-
-      let orderRow = null;
-      try {
-        const rows = await sbFrom('orders', {
-          method: 'POST',
-          body: {
-            user_id: currentUser.id,
-            customer_name: payload.fullName || currentUser.name || 'Cliente',
-            customer_phone: currentUser.phone || '',
-            address: payload.address || '',
-            items,
-            total_cents: totalCents,
-            target_phone: targetPhone,
-            delivery_mode: 'whatsapp_assisted',
-            status: 'pending'
-          }
-        });
-        orderRow = rows[0] || null;
-      } catch {
-        orderRow = null;
-      }
-
-      const lines = items.map(i => `• ${i.qty}x ${i.name}`).join('\n');
-      const text = [
-        `Hola ${settings.business_name || 'GRACE Snacks'}, soy ${payload.fullName || currentUser.name || 'Cliente'}.`,
-        lines ? `Pedido:\n${lines}` : '',
-        `Total: $${(totalCents / 100).toFixed(2)}`,
-        payload.address ? `Dirección: ${payload.address}` : '',
-        payload.note ? `Nota: ${payload.note}` : ''
-      ].filter(Boolean).join('\n');
-
-      return { order: orderRow, delivery_phone: targetPhone, waUrl: buildWaUrl(targetPhone, text) };
-    }
-
-    case 'rate':
-    case 'level':
-    case 'promo':
-    case 'togglePromo':
-    case 'void':
-    case 'bonus':
-    case 'resetPassword':
-    case 'reset':
-      return { ok: true };
-
-    case 'devRoleSwitch':
-      throw new Error('Modo prueba desactivado: inicia sesión con tu cuenta real.');
-
-    default:
-      throw new Error(`Acción no soportada en api.js: ${action}`);
-  }
-}
+        p_user_
