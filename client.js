@@ -10,6 +10,33 @@
     'Mi perfil'
   ];
 
+  const TAB_ALIASES = {
+    home: 'Inicio',
+    inicio: 'Inicio',
+    menu: 'Menú y Delivery',
+    delivery: 'Menú y Delivery',
+    'menú y delivery': 'Menú y Delivery',
+    card: 'Mi tarjeta',
+    tarjeta: 'Mi tarjeta',
+    qr: 'Mi tarjeta',
+    'mi tarjeta': 'Mi tarjeta',
+    points: 'Mis puntos',
+    puntos: 'Mis puntos',
+    'mis puntos': 'Mis puntos',
+    levels: 'Mis niveles',
+    niveles: 'Mis niveles',
+    'mis niveles': 'Mis niveles',
+    rewards: 'Recompensas',
+    recompensas: 'Recompensas',
+    activity: 'Mi actividad',
+    actividad: 'Mi actividad',
+    moves: 'Mi actividad',
+    'mi actividad': 'Mi actividad',
+    profile: 'Mi perfil',
+    perfil: 'Mi perfil',
+    'mi perfil': 'Mi perfil'
+  };
+
   let activeTab = 'Inicio';
   let homeData = null;
   let cart = {};
@@ -34,6 +61,13 @@
 
   function getQrApi() {
     return window.graceQr || window.qr || null;
+  }
+
+  function resolveTab(tabOrKey) {
+    if (!tabOrKey) return activeTab;
+    if (TABS.includes(tabOrKey)) return tabOrKey;
+    const normalized = String(tabOrKey).trim().toLowerCase();
+    return TAB_ALIASES[normalized] || activeTab;
   }
 
   function getLevelInfo(points, levels = []) {
@@ -428,9 +462,19 @@
     }
   }
 
-  async function renderTabInto(tabName, root) {
-    activeTab = tabName;
-    const target = root || lastContainer || document.querySelector('#view') || document.querySelector('main') || document.body;
+  async function renderTabInto(tabName, root, payload) {
+    activeTab = resolveTab(tabName);
+    const target =
+      (root && root.nodeType === 1 ? root : null) ||
+      lastContainer ||
+      document.querySelector('#view') ||
+      document.querySelector('main') ||
+      document.body;
+
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      homeData = { ...(homeData || {}), ...payload };
+    }
+
     if (!homeData) {
       await loadAndRenderClient(target);
       return;
@@ -438,20 +482,31 @@
     renderClientView(target);
   }
 
+  function view(tabOrRoot, maybeData) {
+    if (tabOrRoot && tabOrRoot.nodeType === 1) {
+      return renderTabInto(activeTab, tabOrRoot, maybeData);
+    }
+    return renderTabInto(tabOrRoot, lastContainer, maybeData);
+  }
+
   const clientApi = {
     tabs: TABS,
+    view,
     render: loadAndRenderClient,
-    home: root => renderTabInto('Inicio', root),
-    menu: root => renderTabInto('Menú y Delivery', root),
-    card: root => renderTabInto('Mi tarjeta', root),
-    points: root => renderTabInto('Mis puntos', root),
-    levels: root => renderTabInto('Mis niveles', root),
-    rewards: root => renderTabInto('Recompensas', root),
-    activity: root => renderTabInto('Mi actividad', root),
-    profile: root => renderTabInto('Mi perfil', root),
+    home: (root, data) => renderTabInto('Inicio', root, data),
+    menu: (root, data) => renderTabInto('Menú y Delivery', root, data),
+    card: (root, data) => renderTabInto('Mi tarjeta', root, data),
+    points: (root, data) => renderTabInto('Mis puntos', root, data),
+    levels: (root, data) => renderTabInto('Mis niveles', root, data),
+    rewards: (root, data) => renderTabInto('Recompensas', root, data),
+    activity: (root, data) => renderTabInto('Mi actividad', root, data),
+    profile: (root, data) => renderTabInto('Mi perfil', root, data),
     redeem: (rewardId, root) => openConfirmRedeem(rewardId, root || lastContainer)
   };
 
+  window.client = clientApi;
+  window.renderClient = loadAndRenderClient;
+})();
   window.client = clientApi;
   window.renderClient = loadAndRenderClient;
 })();
