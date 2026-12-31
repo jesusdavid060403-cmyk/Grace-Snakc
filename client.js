@@ -67,6 +67,22 @@
   let lastDeliveryKey = '';
   let lastDeliveryTime = 0;
 
+  function normalizeHomeData(raw) {
+    const d = raw && typeof raw === 'object' ? raw : {};
+    return {
+      ...d,
+      balance: Number(d.balance || 0),
+      levels: Array.isArray(d.levels) ? d.levels : [],
+      badges: Array.isArray(d.badges) ? d.badges : [],
+      menu: Array.isArray(d.menu) ? d.menu : [],
+      rewards: Array.isArray(d.rewards) ? d.rewards : [],
+      deliveries: Array.isArray(d.deliveries) ? d.deliveries : [],
+      purchases: Array.isArray(d.purchases) ? d.purchases : [],
+      redemptions: Array.isArray(d.redemptions) ? d.redemptions : [],
+      moves: Array.isArray(d.moves) ? d.moves : []
+    };
+  }
+
   function ensureTechCardStyles() {
     if (document.getElementById('grace-qr-tech-styles')) return;
     const style = document.createElement('style');
@@ -363,12 +379,27 @@
     }
   }
 
+  function cleanupClientChrome() {
+    document.querySelectorAll('.grace-tabs-bar, #client-panel-root').forEach(el => el.remove());
+  }
+
+  function isLoginVisible(host) {
+    if (!host) return false;
+    const pwd = host.querySelector('input[type="password"]');
+    if (!pwd) return false;
+    const rect = pwd.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
   async function handleLogout() {
     if (gyroHandler) {
       window.removeEventListener('deviceorientation', gyroHandler);
       gyroHandler = null;
       gyroEnabled = false;
     }
+
+    homeData = null;
+    cleanupClientChrome();
 
     const headerLogout = Array.from(document.querySelectorAll('header button, nav button'))
       .find(btn => btn.textContent?.trim().toLowerCase() === 'salir');
@@ -1010,7 +1041,7 @@
       btn.onclick = () => {
         const theme = btn.dataset.qrTheme;
         if (!CARD_THEMES[theme]) return;
-        homeData = { ...(homeData || {}), cardPrefs: { ...prefs, theme } };
+        homeData = normalizeHomeData({ ...(homeData || {}), cardPrefs: { ...prefs, theme } });
         renderClientView(container);
       };
     });
@@ -1019,7 +1050,7 @@
       btn.onclick = () => {
         const frame = btn.dataset.qrFrame;
         if (!CARD_FRAMES[frame]) return;
-        homeData = { ...(homeData || {}), cardPrefs: { ...prefs, frame } };
+        homeData = normalizeHomeData({ ...(homeData || {}), cardPrefs: { ...prefs, frame } });
         renderClientView(container);
       };
     });
@@ -1140,8 +1171,14 @@
 
   function renderClientView(container) {
     const host = getHostContainer(container);
+    if (!host) return;
+    if (isLoginVisible(host)) {
+      cleanupClientChrome();
+      return;
+    }
+
     const panel = getPanelRoot(host);
-    if (!host || !panel) return;
+    if (!panel) return;
 
     syncTabsActiveState(host);
 
@@ -1150,55 +1187,62 @@
       return;
     }
 
+    const safeData = normalizeHomeData(homeData);
     let html = '';
     switch (activeTab) {
       case 'Inicio':
-        html = renderInicio(homeData);
+        html = renderInicio(safeData);
         break;
       case 'Menú y Delivery':
-        html = renderMenuAndDelivery(homeData);
+        html = renderMenuAndDelivery(safeData);
         break;
       case 'Mi tarjeta':
-        html = renderMiTarjeta(homeData);
+        html = renderMiTarjeta(safeData);
         break;
       case 'Mis puntos':
-        html = renderMisPuntos(homeData);
+        html = renderMisPuntos(safeData);
         break;
       case 'Mis niveles':
-        html = renderMisNiveles(homeData);
+        html = renderMisNiveles(safeData);
         break;
       case 'Recompensas':
-        html = renderRecompensas(homeData);
+        html = renderRecompensas(safeData);
         break;
       case 'Mi actividad':
-        html = renderMiActividad(homeData);
+        html = renderMiActividad(safeData);
         break;
       case 'Mi perfil':
-        html = renderMiPerfil(homeData);
+        html = renderMiPerfil(safeData);
         break;
       default:
-        html = renderInicio(homeData);
+        html = renderInicio(safeData);
     }
 
     panel.innerHTML = html;
-    bindEvents(host, homeData);
+    bindEvents(host, safeData);
   }
 
   async function loadAndRenderClient(container) {
     const host = getHostContainer(container);
+    if (!host) return null;
+    if (isLoginVisible(host)) {
+      cleanupClientChrome();
+      return null;
+    }
+
     const panel = getPanelRoot(host);
     if (panel && !homeData) {
       panel.innerHTML = '<div class="card"><p>Cargando panel...</p></div>';
     }
     try {
       captureHashClientIfPresent();
-      homeData = await api('home');
+      const raw = await api('home');
+      homeData = normalizeHomeData(raw);
       renderClientView(host);
       return homeData;
     } catch (err) {
-      if (panel) {
-        panel.innerHTML = '<div class="card"><p>No se pudo cargar el panel del cliente.</p></div>';
-      }
+      homeData = null;
+      cleanupClientChrome();
       notify(err.message || 'Error cargando el panel del cliente.');
       return null;
     }
@@ -1207,9 +1251,13 @@
   async function renderTabInto(tabName, root, payload) {
     activeTab = resolveTab(tabName);
     const host = getHostContainer(root && root.nodeType === 1 ? root : lastContainer);
+    if (isLoginVisible(host)) {
+      cleanupClientChrome();
+      return;
+    }
 
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-      homeData = { ...(homeData || {}), ...payload };
+      homeData = normalizeHomeData({ ...(homeData || {}), ...payload });
     }
 
     if (!homeData) {
