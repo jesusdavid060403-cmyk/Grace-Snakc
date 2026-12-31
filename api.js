@@ -100,6 +100,17 @@ function normalizeSettingsRow(row = {}) {
   };
 }
 
+function mapRewardRows(rows = []) {
+  return (Array.isArray(rows) ? rows : []).map(r => ({
+    id: r.id,
+    name: r.name || 'Premio',
+    info: r.info || '',
+    cost: Number(r.cost ?? 0),
+    stock: Number(r.stock ?? 0),
+    active: r.active === true || r.active === 1 ? 1 : 0
+  }));
+}
+
 async function sbRpc(fn, params = {}) {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
     method: 'POST',
@@ -267,7 +278,10 @@ async function api(action, payload = {}) {
         invalidateSettingsCache();
       }
 
-      const fresh = await fetchStoreSettingsOnce(true);
+      const [fresh, rewardRows] = await Promise.all([
+        fetchStoreSettingsOnce(true),
+        safeSelect('rewards?select=id,name,info,cost,stock,active&order=created_at.desc', [])
+      ]);
       const phone = normalizePhone(fresh.delivery_phone) || FALLBACK_WA_PHONE;
 
       return {
@@ -276,7 +290,7 @@ async function api(action, payload = {}) {
         alertsMuted: Boolean(fresh.alerts_muted),
         rate: Number(fresh.points_per_dollar ?? 10),
         levels: DEFAULT_LEVELS,
-        rewards: [],
+        rewards: mapRewardRows(rewardRows),
         promos: []
       };
     }
@@ -429,6 +443,53 @@ async function api(action, payload = {}) {
       return { ok: true, ...row };
     }
 
+    case 'reward': {
+      const name = String(payload.name || '').trim();
+      if (!name) throw new Error('Escribe el nombre del premio o canje.');
+
+      const cost = Math.max(0, Math.trunc(Number(payload.cost ?? 0)));
+      const stock = Math.max(0, Math.trunc(Number(payload.stock ?? 0)));
+      const active = payload.active === undefined
+        ? true
+        : (typeof payload.active === 'boolean' ? payload.active : Boolean(Number(payload.active)));
+
+      const body = {
+        name,
+        info: String(payload.info || '').trim(),
+        cost,
+        stock,
+        active
+      };
+
+      if (payload.id) {
+        await sbFrom(`rewards?id=eq.${encodeURIComponent(payload.id)}`, {
+          method: 'PATCH',
+          body
+        });
+      } else {
+        await sbFrom('rewards', {
+          method: 'POST',
+          body
+        });
+      }
+      return { ok: true };
+    }
+
+    case 'toggleReward': {
+      const rows = await safeSelect(
+        `rewards?id=eq.${encodeURIComponent(payload.id)}&select=id,active`,
+        []
+      );
+      const current = rows[0];
+      if (!current) throw new Error('Premio no encontrado.');
+
+      await sbFrom(`rewards?id=eq.${encodeURIComponent(payload.id)}`, {
+        method: 'PATCH',
+        body: { active: !Boolean(current.active) }
+      });
+      return { ok: true };
+    }
+
     case 'campaignBatch': {
       const resets = await safeSelect('password_reset_requests?status=eq.pending&select=id,phone,status&limit=50', []);
       const safeResets = Array.isArray(resets) ? resets : [];
@@ -497,7 +558,7 @@ async function api(action, payload = {}) {
     }
 
     case 'home': {
-      const [settings, alerts, prodRows, ordRows] = await Promise.all([
+      const [settings, alerts, prodRows, ordRows, rewardRows] = await Promise.all([
         fetchStoreSettingsOnce(false),
         api('alertsSummary'),
         safeSelect('products?select=id,name,price_cents&limit=50', []),
@@ -506,7 +567,8 @@ async function api(action, payload = {}) {
               `orders?user_id=eq.${encodeURIComponent(currentUser.id)}&select=id,created_at,items,total_cents,status&order=created_at.desc&limit=20`,
               []
             )
-          : Promise.resolve([])
+          : Promise.resolve([]),
+        safeSelect('rewards?select=id,name,info,cost,stock,active&order=created_at.desc', [])
       ]);
 
       const phone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
@@ -549,7 +611,7 @@ async function api(action, payload = {}) {
         sentOrdersCount,
         hasSentNotification: sentOrdersCount > 0,
         cardPrefs,
-        rewards: [],
+        rewards: mapRewardRows(rewardRows),
         promos: [],
         levels: DEFAULT_LEVELS,
         moves: [],
@@ -717,8 +779,6 @@ async function api(action, payload = {}) {
 
     case 'rate':
     case 'level':
-    case 'reward':
-    case 'toggleReward':
     case 'promo':
     case 'togglePromo':
     case 'void':
