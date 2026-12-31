@@ -66,12 +66,130 @@
     const style = document.createElement('style');
     style.id = 'grace-qr-tech-styles';
     style.textContent = `
+      .grace-tabs {
+        display: flex;
+        gap: 8px;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding: 8px 2px 12px;
+        margin-bottom: 10px;
+      }
+      .grace-tabs::-webkit-scrollbar { display: none; }
+      .grace-tabs button {
+        flex: 0 0 auto;
+        border-radius: 999px;
+        padding: 8px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        touch-action: manipulation;
+        transition: transform 160ms ease, box-shadow 180ms ease, background 180ms ease;
+      }
+      .grace-qr-grid {
+        display: grid;
+        gap: 22px;
+        grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+        align-items: center;
+      }
+      .grace-qr-controls {
+        display: grid;
+        gap: 16px;
+        min-width: 0;
+      }
+      .grace-qr-pills {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .grace-swatch-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 13px;
+        border-radius: 999px;
+        border: 1.5px solid #dfd4c7;
+        background: #fff;
+        color: #2b1b12;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        touch-action: manipulation;
+        transition: transform 160ms ease, box-shadow 180ms ease, border-color 180ms ease, background 180ms ease;
+      }
+      .grace-swatch-btn:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 6px 14px rgba(43, 27, 18, 0.08);
+      }
+      .grace-swatch-btn.is-active {
+        border-color: #2b1b12;
+        background: #2b1b12;
+        color: #fbf8f3;
+        box-shadow: 0 8px 18px rgba(43, 27, 18, 0.18);
+      }
+      .grace-frame-btn {
+        padding: 9px 14px;
+        border-radius: 12px;
+        border: 1.5px solid #d8cbbd;
+        background: #fbf8f3;
+        color: #3b2314;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        touch-action: manipulation;
+        transition: transform 160ms ease, box-shadow 180ms ease, background 180ms ease, color 180ms ease;
+      }
+      .grace-frame-btn.is-active {
+        background: linear-gradient(135deg, #3b2314, #6c4328);
+        border-color: #3b2314;
+        color: #fff;
+        box-shadow: 0 8px 18px rgba(59, 35, 20, 0.22);
+      }
+      .grace-qr-actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-top: 2px;
+      }
+      .grace-btn-primary {
+        padding: 11px 18px;
+        border-radius: 14px;
+        border: none;
+        background: linear-gradient(135deg, #2b1b12, #6f4226);
+        color: #fff;
+        font-weight: 700;
+        font-size: 14px;
+        cursor: pointer;
+        touch-action: manipulation;
+        box-shadow: 0 10px 20px rgba(43, 27, 18, 0.22);
+        transition: transform 160ms ease, box-shadow 180ms ease;
+      }
+      .grace-btn-primary:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 12px 24px rgba(43, 27, 18, 0.28);
+      }
+      .grace-btn-secondary {
+        padding: 11px 18px;
+        border-radius: 14px;
+        border: 1.5px solid #2b1b12;
+        background: #fff;
+        color: #2b1b12;
+        font-weight: 700;
+        font-size: 14px;
+        cursor: pointer;
+        touch-action: manipulation;
+        transition: transform 160ms ease, background 180ms ease;
+      }
+      .grace-btn-secondary:hover {
+        transform: translateY(-1px);
+        background: #f5eee6;
+      }
       .grace-qr-stage {
         perspective: 950px;
         display: flex;
         justify-content: center;
         align-items: center;
-        padding: 8px;
+        padding: 6px 0;
+        width: 100%;
       }
       .grace-qr-holo {
         position: relative;
@@ -79,6 +197,9 @@
         transform-style: preserve-3d;
         transition: transform 220ms cubic-bezier(.2,.8,.2,1), box-shadow 350ms ease, background 300ms ease, border-color 300ms ease;
         will-change: transform;
+        width: 100%;
+        max-width: 320px;
+        box-sizing: border-box;
       }
       .grace-qr-holo::before {
         content: "";
@@ -106,6 +227,15 @@
         border-radius: 12px;
         padding: 10px;
         border: 1px solid #eadfd3;
+        max-width: 100%;
+        box-sizing: border-box;
+      }
+      .grace-qr-img {
+        display: block;
+        width: clamp(168px, 56vw, 214px);
+        height: auto;
+        aspect-ratio: 1 / 1;
+        border-radius: 8px;
       }
       .grace-qr-laser {
         position: absolute;
@@ -135,6 +265,21 @@
         0% { transform: scale(0.965); }
         60% { transform: scale(1.018); }
         100% { transform: scale(1); }
+      }
+      @media (max-width: 720px) {
+        .grace-qr-grid {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 18px;
+        }
+        .grace-qr-actions .grace-btn-primary,
+        .grace-qr-actions .grace-btn-secondary {
+          flex: 1 1 140px;
+          text-align: center;
+        }
+        .grace-qr-holo {
+          padding: 18px !important;
+          max-width: 292px;
+        }
       }
     `;
     document.head.appendChild(style);
@@ -208,9 +353,9 @@
   }
 
   function renderTabs(container) {
+    ensureTechCardStyles();
     const nav = document.createElement('div');
-    nav.className = 'tabs';
-    nav.style.cssText = 'display:flex;gap:8px;overflow-x:auto;padding:8px 0 12px;margin-bottom:10px';
+    nav.className = 'grace-tabs';
     TABS.forEach(tab => {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -270,9 +415,9 @@
       <div class="card">
         <h3>Accesos rápidos</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-          <button type="button" data-go-tab="Mi tarjeta">Ver mi QR</button>
-          <button type="button" class="s" data-go-tab="Menú y Delivery">Pedir Delivery</button>
-          <button type="button" class="s" data-go-tab="Recompensas">Ver premios</button>
+          <button type="button" class="grace-btn-primary" data-go-tab="Mi tarjeta">Ver mi QR</button>
+          <button type="button" class="grace-btn-secondary" data-go-tab="Menú y Delivery">Pedir Delivery</button>
+          <button type="button" class="grace-btn-secondary" data-go-tab="Recompensas">Ver premios</button>
         </div>
       </div>
     `;
@@ -291,9 +436,9 @@
             <small>${esc(item.desc || '')} · ${fmtMoney(item.priceCents)}</small>
           </div>
           <div style="display:flex;align-items:center;gap:8px">
-            <button type="button" class="s" data-qty-minus="${esc(item.id)}">-</button>
+            <button type="button" class="grace-frame-btn" data-qty-minus="${esc(item.id)}">-</button>
             <span>${qty}</span>
-            <button type="button" class="s" data-qty-plus="${esc(item.id)}">+</button>
+            <button type="button" class="grace-frame-btn" data-qty-plus="${esc(item.id)}">+</button>
           </div>
         </div>
       `;
@@ -317,7 +462,7 @@
           <label>Nota adicional (opcional)
             <input name="note" placeholder="Ej. Sin chispas, llamar al llegar">
           </label>
-          <button type="submit">Enviar pedido por WhatsApp</button>
+          <button type="submit" class="grace-btn-primary">Enviar pedido por WhatsApp</button>
         </form>
       </div>
     `;
@@ -456,16 +601,20 @@
     const swatches = Object.entries(CARD_THEMES).map(([key, t]) => `
       <button
         type="button"
+        class="grace-swatch-btn ${key === prefs.theme ? 'is-active' : ''}"
         data-qr-theme="${esc(key)}"
-        style="display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:999px;border:1.5px solid ${key === prefs.theme ? '#2b1b12' : '#d8cfc4'};background:${key === prefs.theme ? '#f3ece4' : '#fff'};color:#2b1b12;font-size:13px;cursor:pointer;transition:transform 160ms ease"
       >
-        <span style="width:12px;height:12px;border-radius:50%;background:${t.swatch};border:1px solid rgba(0,0,0,.2)"></span>
+        <span style="width:13px;height:13px;border-radius:50%;background:${t.swatch};border:1.5px solid rgba(255,255,255,0.85);box-shadow:0 0 0 1px rgba(0,0,0,0.22);flex-shrink:0"></span>
         ${esc(t.label)}
       </button>
     `).join('');
 
     const frameButtons = Object.entries(CARD_FRAMES).map(([key, f]) => `
-      <button type="button" class="${key === prefs.frame ? '' : 's'}" data-qr-frame="${esc(key)}">
+      <button
+        type="button"
+        class="grace-frame-btn ${key === prefs.frame ? 'is-active' : ''}"
+        data-qr-frame="${esc(key)}"
+      >
         ${esc(f.label)}
       </button>
     `).join('');
@@ -476,23 +625,23 @@
 
     return `
       <div class="card">
-        <div style="display:grid;gap:22px;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));align-items:center">
-          <div style="display:grid;gap:16px">
+        <div class="grace-qr-grid">
+          <div class="grace-qr-controls">
             <div>
               <h3 style="margin:0 0 4px">Personalizar tarjeta QR</h3>
               <p style="margin:0;color:#7a6a5e;font-size:13px">Elige el color y marco que saldrán en tu PNG descargable.</p>
             </div>
             <div>
-              <div style="font-size:13px;color:#6c584c;margin-bottom:8px">Colores</div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">${swatches}</div>
+              <div style="font-size:13px;color:#6c584c;margin-bottom:8px;font-weight:600">Colores</div>
+              <div class="grace-qr-pills">${swatches}</div>
             </div>
             <div>
-              <div style="font-size:13px;color:#6c584c;margin-bottom:8px">Marco</div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">${frameButtons}</div>
+              <div style="font-size:13px;color:#6c584c;margin-bottom:8px;font-weight:600">Marco</div>
+              <div class="grace-qr-pills">${frameButtons}</div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button type="button" id="qr-save-custom">Guardar estilo</button>
-              <button type="button" class="s" id="qr-download-custom">Descargar QR (PNG)</button>
+            <div class="grace-qr-actions">
+              <button type="button" class="grace-btn-primary" id="qr-save-custom">Guardar estilo</button>
+              <button type="button" class="grace-btn-secondary" id="qr-download-custom">Descargar QR (PNG)</button>
             </div>
           </div>
 
@@ -500,13 +649,13 @@
             <div
               class="grace-qr-holo grace-qr-pulse"
               data-qr-tilt
-              style="--g-glow:${palette.glow};--g-laser:${palette.laser};display:flex;flex-direction:column;align-items:center;gap:10px;padding:24px;border-radius:${frameCfg.radius}px;background:${palette.bg};border:${borderStyle};max-width:310px;width:100%;text-align:center;color:${palette.text};box-shadow:0 16px 34px ${palette.glow}"
+              style="--g-glow:${palette.glow};--g-laser:${palette.laser};display:flex;flex-direction:column;align-items:center;gap:10px;padding:24px;border-radius:${frameCfg.radius}px;background:${palette.bg};border:${borderStyle};text-align:center;color:${palette.text};box-shadow:0 16px 34px ${palette.glow}"
             >
               <div style="position:relative;z-index:1;font-weight:700;font-size:18px;letter-spacing:0.3px">${safeBiz}</div>
               <div style="position:relative;z-index:1;font-size:14px;font-weight:600">${safeName}</div>
               <small style="position:relative;z-index:1;color:${palette.sub};letter-spacing:0.8px">ID: ${esc(shortId)}</small>
               <div class="grace-qr-framebox" style="position:relative;z-index:1;background:${palette.qrBg}">
-                <img src="${imgUrl}" alt="QR de ${safeName}" style="display:block;width:210px;height:210px;border-radius:8px">
+                <img class="grace-qr-img" src="${imgUrl}" alt="QR de ${safeName}">
                 <div class="grace-qr-laser"></div>
               </div>
             </div>
@@ -560,7 +709,7 @@
           <h3>${esc(r.name)}</h3>
           <p>${esc(r.info || '')}</p>
           <p><small>${Number(r.cost || 0)} pts · quedan ${Number(r.stock || 0)}</small></p>
-          <button type="button" data-redeem-id="${esc(r.id)}" ${enabled ? '' : 'disabled'}>
+          <button type="button" class="grace-btn-primary" data-redeem-id="${esc(r.id)}" ${enabled ? '' : 'disabled'}>
             ${!hasStock ? 'Sin stock' : (!canAfford ? 'Puntos insuficientes' : 'Canjear')}
           </button>
         </div>
@@ -606,7 +755,7 @@
           <label>Teléfono
             <input value="${esc(data.phone || '')}" disabled>
           </label>
-          <button type="submit">Guardar cambios</button>
+          <button type="submit" class="grace-btn-primary">Guardar cambios</button>
         </form>
       </div>
     `;
@@ -633,8 +782,8 @@
       <form method="dialog" style="display:grid;gap:12px">
         <h3>¿Confirmar canje?</h3>
         <div style="display:flex;gap:8px">
-          <button type="submit" id="confirm-redeem-yes">Confirmar</button>
-          <button type="button" class="s" id="confirm-redeem-no">Cancelar</button>
+          <button type="submit" class="grace-btn-primary" id="confirm-redeem-yes">Confirmar</button>
+          <button type="button" class="grace-btn-secondary" id="confirm-redeem-no">Cancelar</button>
         </div>
       </form>
     `;
@@ -658,6 +807,7 @@
     };
 
     card.onpointermove = e => {
+      if (e.pointerType === 'touch') return;
       const rect = card.getBoundingClientRect();
       const px = (e.clientX - rect.left) / rect.width;
       const py = (e.clientY - rect.top) / rect.height;
@@ -668,6 +818,13 @@
       card.style.setProperty('--gy', `${(py * 100).toFixed(0)}%`);
     };
 
+    card.onpointerdown = e => {
+      if (e.pointerType === 'touch') {
+        card.style.transform = 'scale(1.015)';
+      }
+    };
+
+    card.onpointerup = reset;
     card.onpointerleave = reset;
     card.onpointercancel = reset;
   }
