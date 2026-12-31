@@ -72,14 +72,22 @@
     const style = document.createElement('style');
     style.id = 'grace-qr-tech-styles';
     style.textContent = `
+      .grace-tabs-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 2px 12px;
+        margin-bottom: 10px;
+      }
       .grace-tabs {
         display: flex;
         gap: 8px;
         overflow-x: auto;
         -webkit-overflow-scrolling: touch;
         scrollbar-width: none;
-        padding: 8px 2px 12px;
-        margin-bottom: 10px;
+        flex: 1 1 auto;
+        min-width: 0;
       }
       .grace-tabs::-webkit-scrollbar { display: none; }
       .grace-tabs button {
@@ -90,6 +98,23 @@
         font-weight: 600;
         touch-action: manipulation;
         transition: transform 160ms ease, box-shadow 180ms ease, background 180ms ease;
+      }
+      .grace-logout-btn {
+        flex: 0 0 auto;
+        border-radius: 999px;
+        padding: 8px 14px;
+        font-size: 13px;
+        font-weight: 700;
+        border: 1.5px solid #2b1b12;
+        background: #fff;
+        color: #2b1b12;
+        cursor: pointer;
+        touch-action: manipulation;
+        transition: background 160ms ease, transform 160ms ease;
+      }
+      .grace-logout-btn:hover {
+        background: #f5eee6;
+        transform: translateY(-1px);
       }
       .grace-qr-grid {
         display: grid;
@@ -338,6 +363,36 @@
     }
   }
 
+  async function handleLogout() {
+    if (gyroHandler) {
+      window.removeEventListener('deviceorientation', gyroHandler);
+      gyroHandler = null;
+      gyroEnabled = false;
+    }
+
+    const headerLogout = Array.from(document.querySelectorAll('header button, nav button'))
+      .find(btn => btn.textContent?.trim().toLowerCase() === 'salir');
+
+    if (typeof window.logout === 'function') {
+      try { await window.logout(); return; } catch {}
+    }
+    if (typeof window.api === 'function') {
+      try { await window.api('logout'); } catch {}
+    }
+    if (headerLogout && !headerLogout.dataset.fromGraceClient) {
+      headerLogout.click();
+      return;
+    }
+
+    try {
+      sessionStorage.clear();
+      localStorage.removeItem('grace_session');
+      localStorage.removeItem('grace_token');
+    } catch {}
+    location.hash = '';
+    location.reload();
+  }
+
   function resolveTab(tabOrKey) {
     if (!tabOrKey) return activeTab;
     if (TABS.includes(tabOrKey)) return tabOrKey;
@@ -375,10 +430,10 @@
     if (!host) return null;
     lastContainer = host;
 
-    let tabsEl = host.querySelector(':scope > .grace-tabs');
-    if (!tabsEl) {
-      tabsEl = renderTabs(host);
-      host.insertBefore(tabsEl, host.firstChild);
+    let tabsBar = host.querySelector(':scope > .grace-tabs-bar');
+    if (!tabsBar) {
+      tabsBar = renderTabs(host);
+      host.insertBefore(tabsBar, host.firstChild);
     }
 
     let panel = host.querySelector(':scope > #client-panel-root');
@@ -392,6 +447,9 @@
 
   function renderTabs(container) {
     ensureTechCardStyles();
+    const bar = document.createElement('div');
+    bar.className = 'grace-tabs-bar';
+
     const nav = document.createElement('div');
     nav.className = 'grace-tabs';
     TABS.forEach(tab => {
@@ -405,11 +463,21 @@
       };
       nav.appendChild(btn);
     });
-    return nav;
+
+    const logoutBtn = document.createElement('button');
+    logoutBtn.type = 'button';
+    logoutBtn.className = 'grace-logout-btn';
+    logoutBtn.dataset.fromGraceClient = '1';
+    logoutBtn.textContent = 'Salir';
+    logoutBtn.onclick = handleLogout;
+
+    bar.appendChild(nav);
+    bar.appendChild(logoutBtn);
+    return bar;
   }
 
   function syncTabsActiveState(host) {
-    const nav = host.querySelector(':scope > .grace-tabs');
+    const nav = host.querySelector(':scope > .grace-tabs-bar .grace-tabs');
     if (!nav) return;
     nav.querySelectorAll('button').forEach(btn => {
       btn.className = btn.textContent === activeTab ? '' : 's';
@@ -1170,7 +1238,8 @@
     rewards: (root, data) => renderTabInto('Recompensas', root, data),
     activity: (root, data) => renderTabInto('Mi actividad', root, data),
     profile: (root, data) => renderTabInto('Mi perfil', root, data),
-    redeem: (rewardId, root) => openConfirmRedeem(rewardId, root || lastContainer)
+    redeem: (rewardId, root) => openConfirmRedeem(rewardId, root || lastContainer),
+    logout: handleLogout
   };
 
   window.client = clientApi;
