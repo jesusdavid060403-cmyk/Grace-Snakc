@@ -37,6 +37,15 @@
     'mi perfil': 'Mi perfil'
   };
 
+  const CARD_THEMES = {
+    crema: { label: 'Crema clásico', bg: '#fbf8f3', border: '#2b1b12', text: '#2b1b12', sub: '#6c584c' },
+    cacao: { label: 'Cacao oscuro', bg: '#241812', border: '#e6d5c3', text: '#fbf6ef', sub: '#d8c3ae' },
+    canela: { label: 'Canela suave', bg: '#f6ede4', border: '#7c4d2b', text: '#3b2314', sub: '#7c4d2b' },
+    oliva: { label: 'Minimal neutro', bg: '#f4f4f1', border: '#333333', text: '#1b1b1b', sub: '#5c5c5c' }
+  };
+
+  const QR_PENDING_KEY = 'grace_pending_qr_client';
+
   let activeTab = 'Inicio';
   let homeData = null;
   let cart = {};
@@ -63,6 +72,18 @@
     return window.graceQr || window.qr || null;
   }
 
+  function captureHashClientIfPresent() {
+    const qrApi = getQrApi();
+    const raw = location.hash || '';
+    if (!raw.includes('client=')) return;
+    const id = qrApi ? qrApi.extractClientId(raw) : raw.replace(/^#?client=/i, '').trim();
+    if (id) {
+      try {
+        sessionStorage.setItem(QR_PENDING_KEY, id);
+      } catch {}
+    }
+  }
+
   function resolveTab(tabOrKey) {
     if (!tabOrKey) return activeTab;
     if (TABS.includes(tabOrKey)) return tabOrKey;
@@ -84,6 +105,11 @@
     return { current, next };
   }
 
+  function getCardTheme(data) {
+    const prefTheme = data?.cardPrefs?.theme;
+    return CARD_THEMES[prefTheme] ? prefTheme : 'crema';
+  }
+
   function renderTabs(container) {
     const nav = document.createElement('div');
     nav.className = 'tabs';
@@ -102,6 +128,37 @@
     return nav;
   }
 
+  function renderDeliveryHistoryCard(data) {
+    const deliveries = Array.isArray(data.deliveries) ? data.deliveries : [];
+    const rows = deliveries.length
+      ? deliveries.map(d => {
+          const statusLabel = d.status === 'sent' ? 'Enviado ✔' : 'Pendiente';
+          const itemsText = Array.isArray(d.items) && d.items.length
+            ? d.items.map(i => `${i.qty || 1}x ${i.name || 'Producto'}`).join(', ')
+            : 'Pedido';
+          return `
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:8px 0;border-bottom:1px solid #eee">
+              <div>
+                <strong>#${esc(d.id)}</strong> · <small>${esc(d.date || 'Hoy')}</small><br>
+                <small>${esc(itemsText)}</small>
+              </div>
+              <div style="text-align:right;white-space:nowrap">
+                <strong>${fmtMoney(d.totalCents)}</strong><br>
+                <small>${esc(statusLabel)}</small>
+              </div>
+            </div>
+          `;
+        }).join('')
+      : '<p><small>Aún no tienes pedidos de delivery registrados.</small></p>';
+
+    return `
+      <div class="card">
+        <h3>Historial de deliveries</h3>
+        ${rows}
+      </div>
+    `;
+  }
+
   function renderInicio(data) {
     const { current, next } = getLevelInfo(data.balance, data.levels);
     const missing = next ? Math.max(0, Number(next.min) - Number(data.balance || 0)) : 0;
@@ -116,6 +173,7 @@
         <p><small>${next ? `Te faltan ${missing} pts para subir a ${esc(next.name)}.` : '¡Has alcanzado el nivel máximo!'}</small></p>
       </div>
       ${notif}
+      ${renderDeliveryHistoryCard(data)}
       <div class="card">
         <h3>Accesos rápidos</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
@@ -183,14 +241,33 @@
       `;
     }
 
+    const themeKey = getCardTheme(data);
+    const palette = CARD_THEMES[themeKey];
+    const safeName = esc(data.name || 'Cliente');
+    const safeBiz = esc(data.businessName || 'GRACE Snacks');
+    const imgUrl = esc(qrApi.buildClientQrImageUrl(data.id, 240));
+
+    const themeButtons = Object.entries(CARD_THEMES).map(([key, t]) => `
+      <button type="button" class="${key === themeKey ? '' : 's'}" data-qr-theme="${esc(key)}">
+        ${esc(t.label)}
+      </button>
+    `).join('');
+
     return `
       <div class="card">
         <h3>Mi tarjeta QR</h3>
-        ${qrApi.renderClientQrCardHtml({
-          clientId: data.id,
-          clientName: data.name || 'Cliente',
-          businessName: data.businessName || 'GRACE Snacks'
-        })}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-bottom:14px">
+          ${themeButtons}
+        </div>
+        <div class="grace-qr-clean" style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:20px;border-radius:16px;background:${palette.bg};border:2px solid ${palette.border};max-width:320px;margin:0 auto;text-align:center;color:${palette.text}">
+          <div style="font-weight:700;font-size:18px">${safeBiz}</div>
+          <div style="font-size:14px;color:${palette.sub}">${safeName}</div>
+          <img src="${imgUrl}" alt="QR de ${safeName}" style="width:220px;height:220px;border-radius:12px;background:#fff;padding:10px;border:1px solid #eadfd3">
+          <small style="color:${palette.sub}">Muestra este código en caja para sumar puntos o retirar canjes.</small>
+          <button type="button" class="s" data-qr-download="${encodeURIComponent(String(data.id || ''))}" data-qr-name="${safeName}">
+            Descargar QR (PNG)
+          </button>
+        </div>
       </div>
     `;
   }
@@ -334,6 +411,27 @@
       };
     });
 
+    container.querySelectorAll('[data-qr-theme]').forEach(btn => {
+      btn.onclick = async () => {
+        const theme = btn.dataset.qrTheme;
+        if (!CARD_THEMES[theme]) return;
+        homeData = {
+          ...(homeData || {}),
+          cardPrefs: { ...(homeData?.cardPrefs || {}), theme }
+        };
+        renderClientView(container);
+        try {
+          const res = await api('cardPrefs', { theme });
+          if (res?.cardPrefs) {
+            homeData.cardPrefs = res.cardPrefs;
+          }
+          notify('Estilo de tarjeta guardado.');
+        } catch {
+          // Mantiene el tema local si no hay sesión
+        }
+      };
+    });
+
     container.querySelectorAll('[data-qty-plus]').forEach(btn => {
       btn.onclick = () => {
         const id = btn.dataset.qtyPlus;
@@ -453,6 +551,7 @@
   async function loadAndRenderClient(container) {
     const target = container || lastContainer || document.querySelector('#view') || document.querySelector('main') || document.body;
     try {
+      captureHashClientIfPresent();
       homeData = await api('home');
       renderClientView(target);
       return homeData;
