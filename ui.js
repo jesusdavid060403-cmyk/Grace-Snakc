@@ -33,15 +33,18 @@ const activity = s => {
 };
 
 const progress = s => {
-  const lvl = s.level || { name: 'Semilla', perk: 'Acumula puntos', min: 0 };
-  const pct = s.next
-    ? Math.max(0, Math.min(100, ((s.spend - lvl.min) / Math.max(1, s.next.min - lvl.min)) * 100))
+  const lvl = s?.level || { name: 'Semilla', perk: 'Acumula puntos', min: 0 };
+  const spend = Number(s?.spend || 0);
+  const minLvl = Number(lvl.min || 0);
+  const pct = s?.next
+    ? Math.max(0, Math.min(100, ((spend - minLvl) / Math.max(1, Number(s.next.min || 0) - minLvl)) * 100))
     : 100;
-  return `<p>Nivel <b>${esc(lvl.name)}</b> · ${esc(lvl.perk)}</p><div class="bar"><i style="width:${pct}%"></i></div><small>${s.next ? `Acumula ${money(s.next.min - s.spend)} más para ${esc(s.next.name)}` : 'Nivel máximo'}</small>`;
+  return `<p>Nivel <b>${esc(lvl.name)}</b> · ${esc(lvl.perk)}</p><div class="bar"><i style="width:${pct}%"></i></div><small>${s?.next ? `Acumula ${money(Number(s.next.min || 0) - spend)} más para ${esc(s.next.name)}` : 'Nivel máximo'}</small>`;
 };
 
 function modal(title, fields, ok) {
   const d = $('#dlg');
+  if (!d) return;
   d.innerHTML = `<form><h3>${title}</h3>${fields.map(([k, label, v]) => `<label>${label}<input name="${k}" value="${esc(v)}" ${k === 'password' || k.toLowerCase().includes('pass') || k.toLowerCase().includes('code') ? 'type="password"' : ''} required></label>`).join('')}<button>Confirmar</button><button type="button" class="s">Cancelar</button></form>`;
   d.querySelector('.s').onclick = () => d.close();
   d.querySelector('form').onsubmit = async e => {
@@ -53,7 +56,7 @@ function modal(title, fields, ok) {
       d.close();
       toast('Listo ✔');
     } catch (x) {
-      toast(x.message);
+      toast(x?.message || 'Error');
       if (b) b.disabled = false;
     }
   };
@@ -111,7 +114,7 @@ async function startTour(steps, onStepEnter) {
         <button type="button" class="s" data-tour="skip">Salir</button>
         <div>
           ${idx > 0 ? '<button type="button" class="s" data-tour="prev">Anterior</button>' : ''}
-          <button type="button" data-tour="next">${idx === steps.length - 1 ? 'Finalizar' : 'Siguiente'}</button>
+          <button type="button" class="s" data-tour="next">${idx === steps.length - 1 ? 'Finalizar' : 'Siguiente'}</button>
         </div>
       </div>`;
   };
@@ -154,6 +157,7 @@ const head = right => `<header><span><b>GRACE</b> Snacks</span><div class="head-
 function openForgotPasswordModal(defaultPhone = '') {
   stopTour();
   const d = $('#dlg');
+  if (!d) return;
   d.innerHTML = `<form id="reset-code-form">
     <h3>Crear nueva contraseña</h3>
     <label>Teléfono registrado<input name="phone" type="tel" value="${esc(defaultPhone)}" required></label>
@@ -173,7 +177,7 @@ function openForgotPasswordModal(defaultPhone = '') {
       d.close();
       toast('Contraseña actualizada. Ya puedes iniciar sesión.');
     } catch (x) {
-      toast(x.message);
+      toast(x?.message || 'Error');
       if (b) b.disabled = false;
     }
   };
@@ -183,6 +187,7 @@ function openForgotPasswordModal(defaultPhone = '') {
 function openForceChangePasswordModal() {
   stopTour();
   const d = $('#dlg');
+  if (!d) return;
   d.innerHTML = `<form id="force-pass-form">
     <h3>Cambia tu contraseña</h3>
     <p><small>Entraste con una clave temporal. Crea tu nueva contraseña para continuar.</small></p>
@@ -197,12 +202,12 @@ function openForceChangePasswordModal() {
     const data = Object.fromEntries(new FormData(e.target));
     try {
       const res = await api('changePassword', data);
-      graceState.user = res.user || { ...graceState.user, mustChangePassword: false };
+      graceState.user = res?.user || { ...graceState.user, mustChangePassword: false };
       d.close();
       toast('Contraseña actualizada ✔');
       await draw(false);
     } catch (x) {
-      toast(x.message);
+      toast(x?.message || 'Error');
       if (b) b.disabled = false;
     }
   };
@@ -210,15 +215,17 @@ function openForceChangePasswordModal() {
 }
 
 async function runRoleTour(area, currentUser) {
+  const steps = Array.isArray(area?.tourSteps) ? area.tourSteps : [];
+  if (!steps.length) return;
   const key = `grace-tour-seen-${currentUser.role}-${currentUser.id}`;
   if (graceState.tourRunning || sessionStorage.getItem(key)) return;
   sessionStorage.setItem(key, '1');
   graceState.tourRunning = true;
   try {
-    await startTour(area.tourSteps || [], async step => {
+    await startTour(steps, async step => {
       if (step.tab && step.tab !== graceState.tab) {
         graceState.tab = step.tab;
-        admin.clear?.();
+        admin?.clear?.();
         await draw(true);
       }
     });
@@ -231,7 +238,7 @@ function applyQrHashNavigation(currentUser) {
   if (!qrClientId) return;
   if (currentUser?.role === 'admin') {
     graceState.tab = 'Clientes';
-    admin.openClient?.(qrClientId);
+    admin?.openClient?.(qrClientId);
     graceState.pendingClientId = null;
   } else {
     graceState.pendingClientId = qrClientId;
@@ -241,9 +248,11 @@ function applyQrHashNavigation(currentUser) {
 async function draw(fromTour = false) {
   if (!fromTour) { stopTour(); graceState.tourRunning = false; }
   const app = $('#app');
+  if (!app) return;
   const currentUser = graceState.user;
 
   if (!currentUser) {
+    app.className = 'auth-view';
     app.innerHTML = head('') + `<main><form id="auth" class="card"><h2>${graceState.registering ? 'Crea tu cuenta' : 'Ingresar'}</h2>
       ${graceState.registering ? '<input name="name" placeholder="Nombre y apellido" required>' : ''}
       <input name="phone" type="tel" placeholder="Teléfono (04121234567)" required>
@@ -266,13 +275,13 @@ async function draw(fromTour = false) {
         graceState.tab = graceState.user.role === 'admin' ? 'Dashboard' : 'Inicio';
         if (graceState.user.role === 'admin' && graceState.pendingClientId) {
           graceState.tab = 'Clientes';
-          admin.openClient?.(graceState.pendingClientId);
+          admin?.openClient?.(graceState.pendingClientId);
           graceState.pendingClientId = null;
         }
         await draw(false);
         if (graceState.user.mustChangePassword) openForceChangePasswordModal();
       } catch (x) {
-        toast(x.message);
+        toast(x?.message || 'Error al iniciar sesión');
         if (sub) sub.disabled = false;
       }
     };
@@ -280,35 +289,64 @@ async function draw(fromTour = false) {
   }
 
   const area = currentUser.role === 'admin' ? admin : client;
-  const v = await area.view(graceState.tab, () => draw(fromTour));
-  const badges = v.badges || {};
-  const muted = Boolean(v.alertsMuted);
+  const tabs = Array.isArray(area?.tabs) ? area.tabs : ['Inicio'];
+  if (!tabs.includes(graceState.tab)) {
+    graceState.tab = currentUser.role === 'admin' ? 'Dashboard' : 'Inicio';
+  }
 
-  const navHtml = area.tabs.map(t => {
+  let v = null;
+  if (typeof area?.view === 'function') {
+    v = await area.view(graceState.tab, () => draw(fromTour));
+  }
+  const viewObj = v && typeof v === 'object' ? v : {};
+  const badges = viewObj.badges && typeof viewObj.badges === 'object' ? viewObj.badges : {};
+  const muted = Boolean(viewObj.alertsMuted);
+
+  const navHtml = tabs.map(t => {
     const b = !muted && badges[t];
     const pill = b && Number(b.count) > 0
       ? `<span class="nav-badge ${b.alert ? 'alert' : ''}">${esc(b.count)}</span>`
       : '';
-    return `<button class="${t === graceState.tab ? 'on' : 's'}" data-a="tab" data-id="${t}">${t}${pill}</button>`;
+    return `<button class="${t === graceState.tab ? 'on' : 's'}" data-a="tab" data-id="${esc(t)}">${esc(t)}${pill}</button>`;
   }).join('');
 
   const muteBtn = currentUser.role === 'admin'
     ? btn('toggleAlerts', muted ? 'Activar alertas' : 'Silenciar alertas', '', 's')
     : '';
   app.className = currentUser.role;
-  app.innerHTML = head(muteBtn + btn('logout', 'Salir', '', 's')) + `<nav>${navHtml}</nav><main>${v.html}</main>`;
+
+  const mainContent = typeof viewObj.html === 'string' ? viewObj.html : '<div id="view"></div>';
+  app.innerHTML = head(muteBtn + btn('logout', 'Salir', '', 's')) + `<nav>${navHtml}</nav><main>${mainContent}</main>`;
 
   graceState.actions = {
-    ...v.actions,
+    ...(viewObj.actions && typeof viewObj.actions === 'object' ? viewObj.actions : {}),
     toggleAlerts: async () => {
       const r = await api('toggleAlerts');
-      toast(r.alertsMuted ? 'Alertas silenciadas' : 'Alertas activadas');
+      toast(r?.alertsMuted ? 'Alertas silenciadas' : 'Alertas activadas');
       await draw(true);
     },
-    tab: async t => { graceState.tab = t; admin.clear?.(); await draw(false); },
-    logout: async () => { client.clearCart?.(); await api('logout'); location.reload(); }
+    tab: async t => {
+      graceState.tab = t;
+      admin?.clear?.();
+      await draw(false);
+    },
+    logout: async () => {
+      client?.clearCart?.();
+      try { await api('logout'); } catch {}
+      graceState.user = null;
+      graceState.tab = '';
+      location.reload();
+    }
   };
-  v.bind?.();
+
+  if (typeof viewObj.bind === 'function') {
+    viewObj.bind();
+  } else if (currentUser.role === 'client') {
+    const host = app.querySelector('#view') || app.querySelector('main');
+    if (typeof client?.render === 'function') {
+      await client.render(host);
+    }
+  }
 
   if (currentUser.mustChangePassword) {
     openForceChangePasswordModal();
@@ -321,7 +359,7 @@ async function draw(fromTour = false) {
 async function start() {
   try {
     graceState.user = await api('me');
-    graceState.tab = graceState.user.role === 'admin' ? 'Dashboard' : 'Inicio';
+    graceState.tab = graceState.user?.role === 'admin' ? 'Dashboard' : 'Inicio';
   } catch {
     graceState.user = null;
   }
@@ -337,17 +375,28 @@ window.addEventListener('hashchange', async () => {
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]');
   if (!b || graceState.busy) return;
+  const act = b.dataset.a;
+  const handler = graceState.actions?.[act];
+  if (typeof handler !== 'function') return;
   e.preventDefault();
   graceState.busy = true;
   b.disabled = true;
-  try { await graceState.actions[b.dataset.a]?.(b.dataset.id); }
-  catch (x) { toast(x.message); }
-  finally { graceState.busy = false; b.disabled = false; }
+  try {
+    await handler(b.dataset.id);
+  } catch (x) {
+    toast(x?.message || 'Error');
+  } finally {
+    graceState.busy = false;
+    b.disabled = false;
+  }
 });
 
 window.addEventListener('error', e => {
   const app = $('#app');
-  if (app && !app.innerHTML.trim()) app.innerHTML = `<main class="card"><h3>Error al cargar</h3><p>${esc(e.message || 'Revisa la consola')}</p></main>`;
+  if (app && !app.innerHTML.trim()) {
+    app.innerHTML = `<main class="card"><h3>Error al cargar</h3><p>${esc(e.message || 'Revisa la consola')}</p></main>`;
+  }
 });
 
+window.ui = { start, draw, toast, modal };
 start();
