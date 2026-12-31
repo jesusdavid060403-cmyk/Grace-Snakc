@@ -286,16 +286,18 @@ async function api(action, payload = {}) {
         safeSelect('password_reset_requests?status=eq.pending&select=id,phone&limit=50', [])
       ]);
 
-      const ordersCount = pendingOrders.length;
-      const resetsCount = pendingResets.length;
+      const safeOrders = Array.isArray(pendingOrders) ? pendingOrders : [];
+      const safeResets = Array.isArray(pendingResets) ? pendingResets : [];
+      const ordersCount = safeOrders.length;
+      const resetsCount = safeResets.length;
 
       return {
         muted: Boolean(settings.alerts_muted),
         campaignDue: false,
         pendingOrders: ordersCount,
         pendingResets: resetsCount,
-        orders: pendingOrders,
-        resets: pendingResets,
+        orders: safeOrders,
+        resets: safeResets,
         badges: {
           Dashboard: { count: 0 },
           Clientes: { count: 0 },
@@ -317,11 +319,15 @@ async function api(action, payload = {}) {
         safeSelect('point_moves?select=created_at,reason,points&order=created_at.desc&limit=30', [])
       ]);
 
-      const totalRevenueCents = users.reduce((s, u) => s + Number(u.spend_cents || 0), 0);
-      const totalPoints = users.reduce((s, u) => s + Number(u.points || 0), 0);
+      const safeUsers = Array.isArray(users) ? users : [];
+      const safeOrders = Array.isArray(orders) ? orders : [];
+      const safeMoves = Array.isArray(moves) ? moves : [];
+
+      const totalRevenueCents = safeUsers.reduce((s, u) => s + Number(u.spend_cents || 0), 0);
+      const totalPoints = safeUsers.reduce((s, u) => s + Number(u.points || 0), 0);
       const liabilityCents = totalPoints * 10;
 
-      const deliveries = orders.map((o, i) => ({
+      const deliveries = safeOrders.map((o, i) => ({
         id: o.id ?? i + 1,
         date: (o.created_at || '').slice(0, 10) || 'Hoy',
         customerName: o.customer_name || 'Cliente',
@@ -333,21 +339,21 @@ async function api(action, payload = {}) {
 
       return {
         stats: {
-          Clientes: users.length,
-          Pedidos: orders.length,
+          Clientes: safeUsers.length,
+          Pedidos: safeOrders.length,
           'Puntos activos': totalPoints,
           Ingresos: `$${(totalRevenueCents / 100).toFixed(2)}`
         },
         finance: {
           revenueCents: totalRevenueCents,
           liabilityCents,
-          clientBreakdown: users.map(u => ({
+          clientBreakdown: safeUsers.map(u => ({
             name: u.full_name || u.phone || 'Cliente',
             spendCents: Number(u.spend_cents || 0),
             points: Number(u.points || 0)
           }))
         },
-        activity: moves.map(m => ({
+        activity: safeMoves.map(m => ({
           date: (m.created_at || '').slice(0, 10) || 'Hoy',
           name: m.user_name || 'Cliente',
           reason: m.reason || 'Movimiento',
@@ -361,12 +367,13 @@ async function api(action, payload = {}) {
     case 'clients': {
       const q = String(payload.q || '').trim().toLowerCase();
       const users = await safeSelect('users?select=id,full_name,phone,role,points,spend_cents&limit=100', []);
+      const safeUsers = Array.isArray(users) ? users : [];
       const filtered = q
-        ? users.filter(u =>
+        ? safeUsers.filter(u =>
             String(u.full_name || '').toLowerCase().includes(q) ||
             String(u.phone || '').toLowerCase().includes(q)
           )
-        : users;
+        : safeUsers;
       return filtered.map(u => ({ id: u.id, name: u.full_name || 'Cliente', phone: u.phone || '' }));
     }
 
@@ -387,6 +394,7 @@ async function api(action, payload = {}) {
 
     case 'campaignBatch': {
       const resets = await safeSelect('password_reset_requests?status=eq.pending&select=id,phone,status&limit=50', []);
+      const safeResets = Array.isArray(resets) ? resets : [];
       const todayDom = new Date().getDate();
       const days = [14, 28];
 
@@ -400,7 +408,7 @@ async function api(action, payload = {}) {
         },
         todayDom,
         isScheduledDay: days.includes(todayDom),
-        outbox: resets.map((r, i) => ({
+        outbox: safeResets.map((r, i) => ({
           id: r.id ?? i + 1,
           name: 'Solicitud clave',
           toPhone: r.phone || '',
@@ -448,8 +456,9 @@ async function api(action, payload = {}) {
       ]);
 
       const phone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
-      const menu = prodRows.length
-        ? prodRows.map((p, idx) => ({
+      const safeProdRows = Array.isArray(prodRows) ? prodRows : [];
+      const menu = safeProdRows.length
+        ? safeProdRows.map((p, idx) => ({
             id: p.id ?? `prod-${idx}`,
             name: p.name || p.title || 'Producto',
             desc: p.description || p.desc || '',
@@ -457,7 +466,8 @@ async function api(action, payload = {}) {
           }))
         : DEFAULT_MENU;
 
-      const deliveries = ordRows.map(o => ({
+      const safeOrdRows = Array.isArray(ordRows) ? ordRows : [];
+      const deliveries = safeOrdRows.map(o => ({
         id: o.id,
         date: (o.created_at || '').slice(0, 10) || 'Hoy',
         items: Array.isArray(o.items) ? o.items : [],
@@ -527,7 +537,8 @@ async function api(action, payload = {}) {
         `point_moves?user_id=eq.${encodeURIComponent(currentUser.id)}&select=id,created_at,reason,points&order=created_at.desc&limit=30`,
         []
       );
-      const moves = rows.map(m => ({
+      const safeRows = Array.isArray(rows) ? rows : [];
+      const moves = safeRows.map(m => ({
         id: m.id,
         date: (m.created_at || '').slice(0, 10) || 'Hoy',
         reason: m.reason || 'Movimiento',
@@ -607,7 +618,7 @@ async function api(action, payload = {}) {
       if (!currentUser?.id) throw new Error('Inicia sesión para enviar el pedido');
       const settings = await fetchStoreSettingsOnce(false);
       const targetPhone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
-      const items = payload.items || [];
+      const items = Array.isArray(payload.items) ? payload.items : [];
       const totalCents = Number(
         payload.total_cents ??
         items.reduce((acc, i) => acc + Number(i.qty || 0) * Number(i.priceCents ?? i.price_cents ?? 0), 0)
