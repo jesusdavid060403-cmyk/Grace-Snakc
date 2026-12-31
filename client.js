@@ -60,6 +60,8 @@
   let homeData = null;
   let cart = {};
   let lastContainer = null;
+  let gyroEnabled = false;
+  let gyroHandler = null;
 
   function ensureTechCardStyles() {
     if (document.getElementById('grace-qr-tech-styles')) return;
@@ -190,6 +192,7 @@
         align-items: center;
         padding: 6px 0;
         width: 100%;
+        touch-action: none;
       }
       .grace-qr-holo {
         position: relative;
@@ -272,8 +275,9 @@
           gap: 18px;
         }
         .grace-qr-actions .grace-btn-primary,
-        .grace-qr-actions .grace-btn-secondary {
-          flex: 1 1 140px;
+        .grace-qr-actions .grace-btn-secondary,
+        .grace-qr-actions .grace-frame-btn {
+          flex: 1 1 130px;
           text-align: center;
         }
         .grace-qr-holo {
@@ -642,6 +646,7 @@
             <div class="grace-qr-actions">
               <button type="button" class="grace-btn-primary" id="qr-save-custom">Guardar estilo</button>
               <button type="button" class="grace-btn-secondary" id="qr-download-custom">Descargar QR (PNG)</button>
+              <button type="button" class="grace-frame-btn" id="qr-gyro-btn">${gyroEnabled ? 'Giro activo' : 'Activar giro'}</button>
             </div>
           </div>
 
@@ -796,37 +801,87 @@
     dlg.showModal();
   }
 
+  function enableGyroTilt(card) {
+    if (!card || gyroEnabled) return;
+
+    const attach = () => {
+      if (gyroHandler) window.removeEventListener('deviceorientation', gyroHandler);
+      gyroHandler = event => {
+        if (event.beta == null || event.gamma == null) return;
+        const rx = Math.max(-14, Math.min(14, (event.beta - 45) * 0.35));
+        const ry = Math.max(-16, Math.min(16, event.gamma * 0.45));
+        card.style.transform = `rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+        card.style.setProperty('--gx', `${Math.max(0, Math.min(100, 50 + ry * 2.5)).toFixed(0)}%`);
+        card.style.setProperty('--gy', `${Math.max(0, Math.min(100, 50 - rx * 2.5)).toFixed(0)}%`);
+      };
+      window.addEventListener('deviceorientation', gyroHandler, { passive: true });
+      gyroEnabled = true;
+      notify('Movimiento por giroscopio activado.');
+    };
+
+    const DOME = window.DeviceOrientationEvent;
+    if (DOME && typeof DOME.requestPermission === 'function') {
+      DOME.requestPermission()
+        .then(state => {
+          if (state === 'granted') attach();
+          else notify('Permiso de giroscopio denegado; usa el arrastre táctil.');
+        })
+        .catch(() => notify('No se pudo activar el giroscopio; usa el arrastre táctil.'));
+      return;
+    }
+
+    if ('DeviceOrientationEvent' in window) {
+      attach();
+    } else {
+      notify('Este equipo no expone giroscopio; arrastra sobre la tarjeta.');
+    }
+  }
+
   function bindCardTilt(container) {
+    const stage = container.querySelector('.grace-qr-stage');
     const card = container.querySelector('[data-qr-tilt]');
-    if (!card) return;
+    if (!stage || !card) return;
+
+    stage.style.touchAction = 'none';
 
     const reset = () => {
+      if (gyroEnabled) return;
       card.style.transform = 'rotateX(0deg) rotateY(0deg)';
       card.style.setProperty('--gx', '50%');
       card.style.setProperty('--gy', '20%');
     };
 
-    card.onpointermove = e => {
-      if (e.pointerType === 'touch') return;
+    const applyPointer = e => {
       const rect = card.getBoundingClientRect();
-      const px = (e.clientX - rect.left) / rect.width;
-      const py = (e.clientY - rect.top) / rect.height;
-      const rx = (0.5 - py) * 14;
-      const ry = (px - 0.5) * 16;
+      if (!rect.width || !rect.height) return;
+      const px = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const py = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const rx = (0.5 - py) * 16;
+      const ry = (px - 0.5) * 18;
       card.style.transform = `rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
       card.style.setProperty('--gx', `${(px * 100).toFixed(0)}%`);
       card.style.setProperty('--gy', `${(py * 100).toFixed(0)}%`);
     };
 
     card.onpointerdown = e => {
-      if (e.pointerType === 'touch') {
-        card.style.transform = 'scale(1.015)';
+      if (e.pointerType === 'touch' && card.setPointerCapture) {
+        try { card.setPointerCapture(e.pointerId); } catch {}
       }
+      applyPointer(e);
     };
 
+    card.onpointermove = applyPointer;
     card.onpointerup = reset;
     card.onpointerleave = reset;
     card.onpointercancel = reset;
+
+    const gyroBtn = container.querySelector('#qr-gyro-btn');
+    if (gyroBtn) {
+      gyroBtn.onclick = () => {
+        enableGyroTilt(card);
+        if (gyroEnabled) gyroBtn.textContent = 'Giro activo';
+      };
+    }
   }
 
   function bindEvents(container, data) {
