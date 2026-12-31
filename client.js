@@ -38,10 +38,20 @@
   };
 
   const CARD_THEMES = {
-    crema: { label: 'Crema clásico', bg: '#fbf8f3', border: '#2b1b12', text: '#2b1b12', sub: '#6c584c' },
-    cacao: { label: 'Cacao oscuro', bg: '#241812', border: '#e6d5c3', text: '#fbf6ef', sub: '#d8c3ae' },
-    canela: { label: 'Canela suave', bg: '#f6ede4', border: '#7c4d2b', text: '#3b2314', sub: '#7c4d2b' },
-    oliva: { label: 'Minimal neutro', bg: '#f4f4f1', border: '#333333', text: '#1b1b1b', sub: '#5c5c5c' }
+    crema: { label: 'Crema', swatch: '#fbf8f3', bg: '#fbf8f3', border: '#2b1b12', text: '#2b1b12', sub: '#6c584c', qrBg: '#ffffff' },
+    cacao: { label: 'Cacao', swatch: '#241812', bg: '#241812', border: '#e6d5c3', text: '#fbf6ef', sub: '#d8c3ae', qrBg: '#ffffff' },
+    canela: { label: 'Canela', swatch: '#d9a077', bg: '#f6ede4', border: '#7c4d2b', text: '#3b2314', sub: '#7c4d2b', qrBg: '#ffffff' },
+    oliva: { label: 'Neutro', swatch: '#6b6b66', bg: '#f4f4f1', border: '#333333', text: '#1b1b1b', sub: '#5c5c5c', qrBg: '#ffffff' },
+    menta: { label: 'Menta', swatch: '#5f8d7b', bg: '#edf6f2', border: '#274e3f', text: '#1c3a2f', sub: '#466e5e', qrBg: '#ffffff' },
+    marino: { label: 'Marino', swatch: '#3d5a80', bg: '#eef3f8', border: '#223854', text: '#18283d', sub: '#476285', qrBg: '#ffffff' },
+    frambuesa: { label: 'Frambuesa', swatch: '#a44a62', bg: '#faeff2', border: '#6e283b', text: '#4a1826', sub: '#7d374a', qrBg: '#ffffff' },
+    ambar: { label: 'Ámbar', swatch: '#c98a2e', bg: '#fcf5e6', border: '#7d5214', text: '#4d320b', sub: '#875c1d', qrBg: '#ffffff' }
+  };
+
+  const CARD_FRAMES = {
+    solid: { label: 'Marco sólido', radius: 18 },
+    soft: { label: 'Borde suave', radius: 24 },
+    double: { label: 'Doble línea', radius: 14 }
   };
 
   const QR_PENDING_KEY = 'grace_pending_qr_client';
@@ -66,6 +76,12 @@
 
   function fmtMoney(cents) {
     return `$${(Number(cents || 0) / 100).toFixed(2)}`;
+  }
+
+  function shortClientId(id) {
+    const clean = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').trim();
+    if (!clean) return 'SIN-ID';
+    return clean.length > 8 ? clean.slice(0, 8).toUpperCase() : clean.toUpperCase();
   }
 
   function getQrApi() {
@@ -105,9 +121,12 @@
     return { current, next };
   }
 
-  function getCardTheme(data) {
-    const prefTheme = data?.cardPrefs?.theme;
-    return CARD_THEMES[prefTheme] ? prefTheme : 'crema';
+  function getCardPrefs(data) {
+    const prefs = data?.cardPrefs || {};
+    const theme = CARD_THEMES[prefs.theme] ? prefs.theme : 'crema';
+    const frame = CARD_FRAMES[prefs.frame] ? prefs.frame : 'solid';
+    const tagline = String(prefs.tagline ?? 'Pase de cliente').slice(0, 38);
+    return { theme, frame, tagline };
   }
 
   function renderTabs(container) {
@@ -132,28 +151,28 @@
     const deliveries = Array.isArray(data.deliveries) ? data.deliveries : [];
     const rows = deliveries.length
       ? deliveries.map(d => {
-          const statusLabel = d.status === 'sent' ? 'Enviado ✔' : 'Pendiente';
+          const statusLabel = d.status === 'sent' ? 'Enviado' : 'Pendiente';
           const itemsText = Array.isArray(d.items) && d.items.length
             ? d.items.map(i => `${i.qty || 1}x ${i.name || 'Producto'}`).join(', ')
             : 'Pedido';
           return `
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:8px 0;border-bottom:1px solid #eee">
-              <div>
-                <strong>#${esc(d.id)}</strong> · <small>${esc(d.date || 'Hoy')}</small><br>
-                <small>${esc(itemsText)}</small>
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid #eee;font-weight:400">
+              <div style="min-width:0">
+                <div style="color:#7a6a5e;font-size:12px">${esc(d.date || 'Hoy')}</div>
+                <div style="color:#2b1b12;font-size:14px;margin-top:2px">${esc(itemsText)}</div>
               </div>
-              <div style="text-align:right;white-space:nowrap">
-                <strong>${fmtMoney(d.totalCents)}</strong><br>
-                <small>${esc(statusLabel)}</small>
+              <div style="text-align:right;white-space:nowrap;font-size:13px">
+                <div style="color:#2b1b12">${fmtMoney(d.totalCents)}</div>
+                <div style="color:#7a6a5e;margin-top:2px">${esc(statusLabel)}</div>
               </div>
             </div>
           `;
         }).join('')
-      : '<p><small>Aún no tienes pedidos de delivery registrados.</small></p>';
+      : '<p style="font-weight:400;color:#7a6a5e">Aún no tienes pedidos de delivery registrados.</p>';
 
     return `
       <div class="card">
-        <h3>Historial de deliveries</h3>
+        <h3 style="margin-bottom:6px">Historial de deliveries</h3>
         ${rows}
       </div>
     `;
@@ -162,17 +181,13 @@
   function renderInicio(data) {
     const { current, next } = getLevelInfo(data.balance, data.levels);
     const missing = next ? Math.max(0, Number(next.min) - Number(data.balance || 0)) : 0;
-    const notif = data.sentOrdersCount > 0
-      ? `<div class="card" style="background:#eef7ee;border:1px solid #b9dfb9"><strong>Delivery enviado ✔</strong><p>Tienes ${data.sentOrdersCount} pedido(s) marcado(s) como enviado.</p></div>`
-      : '';
 
     return `
       <div class="card">
-        <h2>Hola, ${esc(data.name || 'Cliente')}</h2>
-        <p style="margin:6px 0"><strong>${Number(data.balance || 0)} pts</strong> · Nivel ${esc(current.name)}</p>
-        <p><small>${next ? `Te faltan ${missing} pts para subir a ${esc(next.name)}.` : '¡Has alcanzado el nivel máximo!'}</small></p>
+        <h2 style="margin:0">Hola, ${esc(data.name || 'Cliente')}</h2>
+        <p style="margin:6px 0;font-weight:400">${Number(data.balance || 0)} pts · Nivel ${esc(current.name)}</p>
+        <p style="margin:0;font-weight:400"><small>${next ? `Te faltan ${missing} pts para subir a ${esc(next.name)}.` : '¡Has alcanzado el nivel máximo!'}</small></p>
       </div>
-      ${notif}
       ${renderDeliveryHistoryCard(data)}
       <div class="card">
         <h3>Accesos rápidos</h3>
@@ -194,12 +209,12 @@
       return `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #eee">
           <div>
-            <strong>${esc(item.name)}</strong><br>
+            <span>${esc(item.name)}</span><br>
             <small>${esc(item.desc || '')} · ${fmtMoney(item.priceCents)}</small>
           </div>
           <div style="display:flex;align-items:center;gap:8px">
             <button type="button" class="s" data-qty-minus="${esc(item.id)}">-</button>
-            <strong>${qty}</strong>
+            <span>${qty}</span>
             <button type="button" class="s" data-qty-plus="${esc(item.id)}">+</button>
           </div>
         </div>
@@ -210,7 +225,7 @@
       <div class="card">
         <h3>Menú ${esc(data.businessName || 'GRACE Snacks')}</h3>
         ${rows || '<p>Sin productos disponibles.</p>'}
-        <div style="margin-top:12px;font-weight:700">Total estimado: ${fmtMoney(totalCents)}</div>
+        <div style="margin-top:12px;font-weight:600">Total estimado: ${fmtMoney(totalCents)}</div>
       </div>
       <div class="card">
         <h3>Solicitar delivery</h3>
@@ -230,43 +245,195 @@
     `;
   }
 
+  function buildCustomQrCanvas(qrApi, data, prefs) {
+    const palette = CARD_THEMES[prefs.theme] || CARD_THEMES.crema;
+    const frameCfg = CARD_FRAMES[prefs.frame] || CARD_FRAMES.solid;
+    const shortId = shortClientId(data.id);
+    const qrSize = 260;
+    const pad = 28;
+    const headerH = 96;
+    const footerH = 44;
+    const width = qrSize + pad * 2;
+    const height = headerH + qrSize + footerH + pad;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+
+    const drawRoundRect = (x, y, w, h, r) => {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + w, y, x + w, y + h, radius);
+      ctx.arcTo(x + w, y + h, x, y + h, radius);
+      ctx.arcTo(x, y + h, x, y, radius);
+      ctx.arcTo(x, y, x + w, y, radius);
+      ctx.closePath();
+    };
+
+    ctx.save();
+    drawRoundRect(0, 0, width, height, frameCfg.radius);
+    ctx.clip();
+    ctx.fillStyle = palette.bg;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+
+    ctx.strokeStyle = palette.border;
+    ctx.lineWidth = prefs.frame === 'soft' ? 2 : 3;
+    drawRoundRect(10, 10, width - 20, height - 20, Math.max(8, frameCfg.radius - 6));
+    ctx.stroke();
+
+    if (prefs.frame === 'double') {
+      ctx.strokeStyle = palette.sub;
+      ctx.lineWidth = 1.5;
+      drawRoundRect(17, 17, width - 34, height - 34, Math.max(6, frameCfg.radius - 10));
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = palette.text;
+    ctx.textAlign = 'center';
+    ctx.font = '700 22px system-ui, -apple-system, sans-serif';
+    ctx.fillText(String(data.businessName || 'GRACE Snacks'), width / 2, 42);
+
+    ctx.fillStyle = palette.text;
+    ctx.font = '600 15px system-ui, -apple-system, sans-serif';
+    ctx.fillText(String(data.name || 'Cliente').slice(0, 34), width / 2, 65);
+
+    ctx.fillStyle = palette.sub;
+    ctx.font = '500 12px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`ID: ${shortId}`, width / 2, 84);
+
+    const qrUrl = qrApi.buildClientQrImageUrl(data.id, qrSize);
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        ctx.fillStyle = palette.qrBg;
+        drawRoundRect(pad - 8, headerH - 8, qrSize + 16, qrSize + 16, 12);
+        ctx.fill();
+        ctx.drawImage(img, pad, headerH, qrSize, qrSize);
+
+        ctx.fillStyle = palette.sub;
+        ctx.font = '500 13px system-ui, -apple-system, sans-serif';
+        ctx.fillText(prefs.tagline || 'Pase de cliente', width / 2, headerH + qrSize + 28);
+        resolve(canvas);
+      };
+      img.onerror = reject;
+      img.src = qrUrl;
+    });
+  }
+
+  async function downloadCustomQr(data, prefs) {
+    const qrApi = getQrApi();
+    if (!qrApi || !data?.id) {
+      notify('No hay QR disponible para descargar.');
+      return;
+    }
+
+    const shortId = shortClientId(data.id).toLowerCase();
+    const safeSlug = String(data.name || data.id)
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'cliente';
+
+    try {
+      const canvas = await buildCustomQrCanvas(qrApi, data, prefs);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `grace-qr-${safeSlug}-${shortId}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        notify('QR descargado en PNG.');
+        return;
+      }
+    } catch {}
+
+    await qrApi.downloadClientQrPng({
+      clientId: data.id,
+      clientName: data.name || 'Cliente',
+      businessName: data.businessName || 'GRACE Snacks',
+      onToast: notify
+    });
+  }
+
   function renderMiTarjeta(data) {
     const qrApi = getQrApi();
     if (!qrApi) {
-      return `
-        <div class="card">
-          <h3>Mi tarjeta QR</h3>
-          <p>No se pudo cargar el módulo QR. Recarga la página con Ctrl + Shift + R.</p>
-        </div>
-      `;
+      return `<div class="card"><h3>Mi tarjeta QR</h3><p>No se pudo cargar el módulo QR.</p></div>`;
     }
 
-    const themeKey = getCardTheme(data);
-    const palette = CARD_THEMES[themeKey];
+    const prefs = getCardPrefs(data);
+    const palette = CARD_THEMES[prefs.theme];
+    const frameCfg = CARD_FRAMES[prefs.frame];
+    const shortId = shortClientId(data.id);
     const safeName = esc(data.name || 'Cliente');
     const safeBiz = esc(data.businessName || 'GRACE Snacks');
     const imgUrl = esc(qrApi.buildClientQrImageUrl(data.id, 240));
 
-    const themeButtons = Object.entries(CARD_THEMES).map(([key, t]) => `
-      <button type="button" class="${key === themeKey ? '' : 's'}" data-qr-theme="${esc(key)}">
+    const swatches = Object.entries(CARD_THEMES).map(([key, t]) => `
+      <button
+        type="button"
+        data-qr-theme="${esc(key)}"
+        style="display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:999px;border:1.5px solid ${key === prefs.theme ? '#2b1b12' : '#d8cfc4'};background:${key === prefs.theme ? '#f3ece4' : '#fff'};color:#2b1b12;font-size:13px;cursor:pointer"
+      >
+        <span style="width:12px;height:12px;border-radius:50%;background:${t.swatch};border:1px solid rgba(0,0,0,.2)"></span>
         ${esc(t.label)}
       </button>
     `).join('');
 
+    const frameButtons = Object.entries(CARD_FRAMES).map(([key, f]) => `
+      <button type="button" class="${key === prefs.frame ? '' : 's'}" data-qr-frame="${esc(key)}">
+        ${esc(f.label)}
+      </button>
+    `).join('');
+
+    const borderStyle = prefs.frame === 'double'
+      ? `3px double ${palette.border}`
+      : `2px solid ${palette.border}`;
+
     return `
       <div class="card">
-        <h3>Mi tarjeta QR</h3>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-bottom:14px">
-          ${themeButtons}
-        </div>
-        <div class="grace-qr-clean" style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:20px;border-radius:16px;background:${palette.bg};border:2px solid ${palette.border};max-width:320px;margin:0 auto;text-align:center;color:${palette.text}">
-          <div style="font-weight:700;font-size:18px">${safeBiz}</div>
-          <div style="font-size:14px;color:${palette.sub}">${safeName}</div>
-          <img src="${imgUrl}" alt="QR de ${safeName}" style="width:220px;height:220px;border-radius:12px;background:#fff;padding:10px;border:1px solid #eadfd3">
-          <small style="color:${palette.sub}">Muestra este código en caja para sumar puntos o retirar canjes.</small>
-          <button type="button" class="s" data-qr-download="${encodeURIComponent(String(data.id || ''))}" data-qr-name="${safeName}">
-            Descargar QR (PNG)
-          </button>
+        <div style="display:grid;gap:20px;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));align-items:start">
+          <div style="display:grid;gap:14px">
+            <div>
+              <h3 style="margin:0 0 4px">Personalizar tarjeta QR</h3>
+              <p style="margin:0;color:#7a6a5e;font-size:13px">Elige el color y marco que saldrán en tu PNG descargable.</p>
+            </div>
+            <div>
+              <div style="font-size:13px;color:#6c584c;margin-bottom:8px">Colores</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">${swatches}</div>
+            </div>
+            <div>
+              <div style="font-size:13px;color:#6c584c;margin-bottom:8px">Marco</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">${frameButtons}</div>
+            </div>
+            <label style="display:grid;gap:6px;font-size:13px;color:#6c584c">
+              Frase corta en la tarjeta
+              <input id="qr-tagline-input" maxlength="38" value="${esc(prefs.tagline)}" placeholder="Ej. Pase de cliente">
+            </label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" id="qr-save-custom">Guardar estilo</button>
+              <button type="button" class="s" id="qr-download-custom">Descargar QR (PNG)</button>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:center">
+            <div style="display:flex;flex-direction:column;align-items:center;gap:8px;padding:22px;border-radius:${frameCfg.radius}px;background:${palette.bg};border:${borderStyle};max-width:310px;width:100%;text-align:center;color:${palette.text}">
+              <div style="font-weight:700;font-size:18px">${safeBiz}</div>
+              <div style="font-size:14px;font-weight:600">${safeName}</div>
+              <small style="color:${palette.sub}">ID: ${esc(shortId)}</small>
+              <img src="${imgUrl}" alt="QR de ${safeName}" style="width:210px;height:210px;border-radius:12px;background:${palette.qrBg};padding:10px;border:1px solid #eadfd3">
+              <small style="color:${palette.sub}">${esc(prefs.tagline)}</small>
+            </div>
+          </div>
         </div>
       </div>
     `;
@@ -277,10 +444,10 @@
     return `
       <div class="card">
         <h3>Tus puntos</h3>
-        <div style="font-size:32px;font-weight:800;margin:6px 0">${Number(data.balance || 0)} pts</div>
-        <p>Nivel actual: <strong>${esc(current.name)}</strong></p>
+        <div style="font-size:32px;font-weight:700;margin:6px 0">${Number(data.balance || 0)} pts</div>
+        <p>Nivel actual: <span>${esc(current.name)}</span></p>
         <p><small>${esc(current.perk || '')}</small></p>
-        ${next ? `<p><small>Próximo nivel: <strong>${esc(next.name)}</strong> (${next.min} pts)</small></p>` : '<p><small>Nivel máximo</small></p>'}
+        ${next ? `<p><small>Próximo nivel: ${esc(next.name)} (${next.min} pts)</small></p>` : '<p><small>Nivel máximo</small></p>'}
       </div>
     `;
   }
@@ -293,7 +460,7 @@
         <h3>Niveles y beneficios</h3>
         ${levels.map(l => `
           <div style="padding:10px 0;border-bottom:1px solid #eee">
-            <strong>${esc(l.name)}</strong> · ${Number(l.min || 0)} pts ${pts >= Number(l.min || 0) ? '✔' : ''}
+            <span>${esc(l.name)}</span> · <small>${Number(l.min || 0)} pts ${pts >= Number(l.min || 0) ? '✔' : ''}</small>
             <div><small>${esc(l.perk || '')}</small></div>
           </div>
         `).join('')}
@@ -333,19 +500,19 @@
       <div class="card">
         <h3>Compras</h3>
         ${purchases.length
-          ? purchases.map(p => `<div style="padding:6px 0;border-bottom:1px solid #eee">${esc(p.date)} · ${fmtMoney(p.cents)} · <strong>+${Number(p.points || 0)} pts</strong></div>`).join('')
+          ? purchases.map(p => `<div style="padding:6px 0;border-bottom:1px solid #eee">${esc(p.date)} · ${fmtMoney(p.cents)} · +${Number(p.points || 0)} pts</div>`).join('')
           : '<p>Sin registros.</p>'}
       </div>
       <div class="card">
         <h3>Canjes</h3>
         ${redemptions.length
-          ? redemptions.map(r => `<div style="padding:6px 0;border-bottom:1px solid #eee">${esc(r.date)} · ${esc(r.name)} · <strong>-${Number(r.cost || 0)} pts</strong></div>`).join('')
+          ? redemptions.map(r => `<div style="padding:6px 0;border-bottom:1px solid #eee">${esc(r.date)} · ${esc(r.name)} · -${Number(r.cost || 0)} pts</div>`).join('')
           : '<p>Sin registros.</p>'}
       </div>
       <div class="card">
         <h3>Movimientos</h3>
         ${moves.length
-          ? moves.map(m => `<div style="padding:6px 0;border-bottom:1px solid #eee">${esc(m.date)} · ${esc(m.reason)} · <strong>${Number(m.points || 0) >= 0 ? '+' : ''}${Number(m.points || 0)} pts</strong></div>`).join('')
+          ? moves.map(m => `<div style="padding:6px 0;border-bottom:1px solid #eee">${esc(m.date)} · ${esc(m.reason)} · ${Number(m.points || 0) >= 0 ? '+' : ''}${Number(m.points || 0)} pts</div>`).join('')
           : '<p>Sin registros.</p>'}
       </div>
     `;
@@ -411,26 +578,55 @@
       };
     });
 
+    const prefs = getCardPrefs(data);
+
     container.querySelectorAll('[data-qr-theme]').forEach(btn => {
-      btn.onclick = async () => {
+      btn.onclick = () => {
         const theme = btn.dataset.qrTheme;
         if (!CARD_THEMES[theme]) return;
-        homeData = {
-          ...(homeData || {}),
-          cardPrefs: { ...(homeData?.cardPrefs || {}), theme }
-        };
+        homeData = { ...(homeData || {}), cardPrefs: { ...prefs, theme } };
         renderClientView(container);
-        try {
-          const res = await api('cardPrefs', { theme });
-          if (res?.cardPrefs) {
-            homeData.cardPrefs = res.cardPrefs;
-          }
-          notify('Estilo de tarjeta guardado.');
-        } catch {
-          // Mantiene el tema local si no hay sesión
-        }
       };
     });
+
+    container.querySelectorAll('[data-qr-frame]').forEach(btn => {
+      btn.onclick = () => {
+        const frame = btn.dataset.qrFrame;
+        if (!CARD_FRAMES[frame]) return;
+        homeData = { ...(homeData || {}), cardPrefs: { ...prefs, frame } };
+        renderClientView(container);
+      };
+    });
+
+    const taglineInput = container.querySelector('#qr-tagline-input');
+    if (taglineInput) {
+      taglineInput.oninput = () => {
+        homeData = {
+          ...(homeData || {}),
+          cardPrefs: { ...getCardPrefs(homeData), tagline: taglineInput.value.slice(0, 38) }
+        };
+      };
+    }
+
+    const saveBtn = container.querySelector('#qr-save-custom');
+    if (saveBtn) {
+      saveBtn.onclick = async () => {
+        const nextPrefs = getCardPrefs(homeData);
+        try {
+          const res = await api('cardPrefs', nextPrefs);
+          if (res?.cardPrefs) homeData.cardPrefs = res.cardPrefs;
+          notify('Estilo de tarjeta guardado.');
+          renderClientView(container);
+        } catch {
+          notify('Estilo aplicado localmente.');
+        }
+      };
+    }
+
+    const downloadBtn = container.querySelector('#qr-download-custom');
+    if (downloadBtn) {
+      downloadBtn.onclick = () => downloadCustomQr(homeData, getCardPrefs(homeData));
+    }
 
     container.querySelectorAll('[data-qty-plus]').forEach(btn => {
       btn.onclick = () => {
@@ -496,14 +692,6 @@
           notify(err.message || 'No se pudo actualizar el perfil.');
         }
       };
-    }
-
-    const qrApi = getQrApi();
-    if (qrApi) {
-      qrApi.bindQrDownloadButtons(container, {
-        businessName: data.businessName || 'GRACE Snacks',
-        onToast: notify
-      });
     }
   }
 
