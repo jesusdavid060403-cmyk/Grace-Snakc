@@ -507,6 +507,3 @@
   window.client = clientApi;
   window.renderClient = loadAndRenderClient;
 })();
-  window.client = clientApi;
-  window.renderClient = loadAndRenderClient;
-})();
