@@ -55,8 +55,8 @@
   async function renderCleanClientQrCanvas({ clientId, clientName = '', businessName = 'GRACE Snacks', size = 320 }) {
     const qrSize = Math.max(220, Math.min(480, Number(size) || 320));
     const pad = 28;
-    const headerH = 74;
-    const footerH = 44;
+    const headerH = 88;
+    const footerH = 22;
     const width = qrSize + pad * 2;
     const height = headerH + qrSize + footerH + pad;
 
@@ -75,20 +75,22 @@
     ctx.fillStyle = '#2b1b12';
     ctx.textAlign = 'center';
     ctx.font = '700 22px system-ui, -apple-system, sans-serif';
-    ctx.fillText(String(businessName || 'GRACE Snacks'), width / 2, 44);
+    ctx.fillText(String(businessName || 'GRACE Snacks'), width / 2, 42);
 
     ctx.fillStyle = '#6c584c';
     ctx.font = '500 15px system-ui, -apple-system, sans-serif';
-    ctx.fillText(String(clientName || 'Pase de cliente').slice(0, 36), width / 2, 68);
+    ctx.fillText(String(clientName || 'Cliente').slice(0, 36), width / 2, 66);
+
+    const shortId = String(clientId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8).toUpperCase();
+    if (shortId) {
+      ctx.font = '500 12px system-ui, -apple-system, sans-serif';
+      ctx.fillText(`ID: ${shortId}`, width / 2, 83);
+    }
 
     const qrImg = await loadImage(buildClientQrImageUrl(clientId, qrSize));
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(pad - 6, headerH - 6, qrSize + 12, qrSize + 12);
     ctx.drawImage(qrImg, pad, headerH, qrSize, qrSize);
-
-    ctx.fillStyle = '#8b7365';
-    ctx.font = '500 12px system-ui, -apple-system, sans-serif';
-    ctx.fillText('Escanear en caja para registrar compra', width / 2, headerH + qrSize + 28);
 
     return canvas;
   }
@@ -129,14 +131,15 @@
   function renderClientQrCardHtml({ clientId, clientName = '', businessName = 'GRACE Snacks' }) {
     const safeName = String(clientName || 'Cliente').replace(/[<>&"]/g, '');
     const safeBiz = String(businessName || 'GRACE Snacks').replace(/[<>&"]/g, '');
+    const shortId = String(clientId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8).toUpperCase();
     const imgUrl = buildClientQrImageUrl(clientId, 240);
 
     return `
-      <div class="grace-qr-clean" style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:20px;border-radius:16px;background:#fbf8f3;border:1px solid #e3d8cc;max-width:320px;margin:0 auto;text-align:center">
+      <div class="grace-qr-clean" style="display:flex;flex-direction:column;align-items:center;gap:10px;padding:20px;border-radius:16px;background:#fbf8f3;border:1px solid #e3d8cc;max-width:320px;margin:0 auto;text-align:center">
         <div style="font-weight:700;color:#2b1b12;font-size:18px">${safeBiz}</div>
-        <div style="font-size:14px;color:#6c584c">${safeName}</div>
+        <div style="font-size:14px;color:#2b1b12;font-weight:600">${safeName}</div>
+        ${shortId ? `<small style="color:#6c584c">ID: ${shortId}</small>` : ''}
         <img src="${imgUrl}" alt="QR de ${safeName}" style="width:220px;height:220px;border-radius:12px;background:#fff;padding:10px;border:1px solid #eadfd3">
-        <small style="color:#8b7365">Muestra este código en caja para sumar puntos o retirar canjes.</small>
         <button type="button" class="s" data-qr-download="${encodeURIComponent(String(clientId || ''))}" data-qr-name="${safeName}">
           Descargar QR (PNG)
         </button>
@@ -162,6 +165,10 @@
       onToast?.('QR no válido: no se detectó el ID del cliente.');
       return null;
     }
+
+    try {
+      sessionStorage.setItem('grace_pending_qr_client', clientId);
+    } catch {}
 
     const nextHash = `#client=${encodeURIComponent(clientId)}`;
     if (location.hash !== nextHash) {
@@ -292,6 +299,5 @@
     openQrScannerModal
   };
 
-  // Compatibilidad global por si algún script antiguo llama a `qr`
   window.qr = window.graceQr;
 })();
