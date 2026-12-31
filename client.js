@@ -38,14 +38,14 @@
   };
 
   const CARD_THEMES = {
-    crema: { label: 'Crema', swatch: '#fbf8f3', bg: '#fbf8f3', border: '#2b1b12', text: '#2b1b12', sub: '#6c584c', qrBg: '#ffffff' },
-    cacao: { label: 'Cacao', swatch: '#241812', bg: '#241812', border: '#e6d5c3', text: '#fbf6ef', sub: '#d8c3ae', qrBg: '#ffffff' },
-    canela: { label: 'Canela', swatch: '#d9a077', bg: '#f6ede4', border: '#7c4d2b', text: '#3b2314', sub: '#7c4d2b', qrBg: '#ffffff' },
-    oliva: { label: 'Neutro', swatch: '#6b6b66', bg: '#f4f4f1', border: '#333333', text: '#1b1b1b', sub: '#5c5c5c', qrBg: '#ffffff' },
-    menta: { label: 'Menta', swatch: '#5f8d7b', bg: '#edf6f2', border: '#274e3f', text: '#1c3a2f', sub: '#466e5e', qrBg: '#ffffff' },
-    marino: { label: 'Marino', swatch: '#3d5a80', bg: '#eef3f8', border: '#223854', text: '#18283d', sub: '#476285', qrBg: '#ffffff' },
-    frambuesa: { label: 'Frambuesa', swatch: '#a44a62', bg: '#faeff2', border: '#6e283b', text: '#4a1826', sub: '#7d374a', qrBg: '#ffffff' },
-    ambar: { label: 'Ámbar', swatch: '#c98a2e', bg: '#fcf5e6', border: '#7d5214', text: '#4d320b', sub: '#875c1d', qrBg: '#ffffff' }
+    crema: { label: 'Crema', swatch: '#fbf8f3', bg: '#fbf8f3', border: '#2b1b12', text: '#2b1b12', sub: '#6c584c', glow: 'rgba(201,138,46,0.35)', laser: '#b87333', qrBg: '#ffffff' },
+    cacao: { label: 'Cacao', swatch: '#241812', bg: '#241812', border: '#e6d5c3', text: '#fbf6ef', sub: '#d8c3ae', glow: 'rgba(230,213,195,0.35)', laser: '#f3c68f', qrBg: '#ffffff' },
+    canela: { label: 'Canela', swatch: '#d9a077', bg: '#f6ede4', border: '#7c4d2b', text: '#3b2314', sub: '#7c4d2b', glow: 'rgba(217,160,119,0.4)', laser: '#c96a2e', qrBg: '#ffffff' },
+    oliva: { label: 'Neutro', swatch: '#6b6b66', bg: '#f4f4f1', border: '#333333', text: '#1b1b1b', sub: '#5c5c5c', glow: 'rgba(120,120,120,0.32)', laser: '#38bdf8', qrBg: '#ffffff' },
+    menta: { label: 'Menta', swatch: '#5f8d7b', bg: '#edf6f2', border: '#274e3f', text: '#1c3a2f', sub: '#466e5e', glow: 'rgba(52,211,153,0.35)', laser: '#10b981', qrBg: '#ffffff' },
+    marino: { label: 'Marino', swatch: '#3d5a80', bg: '#eef3f8', border: '#223854', text: '#18283d', sub: '#476285', glow: 'rgba(56,189,248,0.38)', laser: '#0ea5e9', qrBg: '#ffffff' },
+    frambuesa: { label: 'Frambuesa', swatch: '#a44a62', bg: '#faeff2', border: '#6e283b', text: '#4a1826', sub: '#7d374a', glow: 'rgba(244,114,182,0.35)', laser: '#e11d48', qrBg: '#ffffff' },
+    ambar: { label: 'Ámbar', swatch: '#c98a2e', bg: '#fcf5e6', border: '#7d5214', text: '#4d320b', sub: '#875c1d', glow: 'rgba(251,191,36,0.4)', laser: '#f59e0b', qrBg: '#ffffff' }
   };
 
   const CARD_FRAMES = {
@@ -60,6 +60,85 @@
   let homeData = null;
   let cart = {};
   let lastContainer = null;
+
+  function ensureTechCardStyles() {
+    if (document.getElementById('grace-qr-tech-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'grace-qr-tech-styles';
+    style.textContent = `
+      .grace-qr-stage {
+        perspective: 950px;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        padding: 8px;
+      }
+      .grace-qr-holo {
+        position: relative;
+        overflow: hidden;
+        transform-style: preserve-3d;
+        transition: transform 220ms cubic-bezier(.2,.8,.2,1), box-shadow 350ms ease, background 300ms ease, border-color 300ms ease;
+        will-change: transform;
+      }
+      .grace-qr-holo::before {
+        content: "";
+        position: absolute;
+        inset: -40%;
+        background: radial-gradient(circle at var(--gx, 50%) var(--gy, 20%), var(--g-glow, rgba(255,255,255,0.35)), transparent 52%);
+        pointer-events: none;
+        transition: opacity 250ms ease;
+        opacity: 0.85;
+      }
+      .grace-qr-holo::after {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: -130%;
+        width: 75%;
+        height: 100%;
+        background: linear-gradient(115deg, transparent 20%, rgba(255,255,255,0.32) 50%, transparent 80%);
+        animation: graceSheen 4.8s ease-in-out infinite;
+        pointer-events: none;
+      }
+      .grace-qr-framebox {
+        position: relative;
+        overflow: hidden;
+        border-radius: 12px;
+        padding: 10px;
+        border: 1px solid #eadfd3;
+      }
+      .grace-qr-laser {
+        position: absolute;
+        left: 6%;
+        right: 6%;
+        height: 2px;
+        border-radius: 999px;
+        background: linear-gradient(90deg, transparent, var(--g-laser, #0ea5e9), transparent);
+        box-shadow: 0 0 10px var(--g-laser, #0ea5e9);
+        animation: graceLaser 2.9s ease-in-out infinite;
+        pointer-events: none;
+        opacity: 0.85;
+      }
+      .grace-qr-pulse {
+        animation: graceCardPop 360ms cubic-bezier(.2,.9,.3,1);
+      }
+      @keyframes graceSheen {
+        0%, 72% { left: -130%; }
+        100% { left: 160%; }
+      }
+      @keyframes graceLaser {
+        0% { top: 10%; opacity: 0.25; }
+        50% { top: 88%; opacity: 0.95; }
+        100% { top: 10%; opacity: 0.25; }
+      }
+      @keyframes graceCardPop {
+        0% { transform: scale(0.965); }
+        60% { transform: scale(1.018); }
+        100% { transform: scale(1); }
+      }
+    `;
+    document.head.appendChild(style);
+  }
 
   function notify(msg) {
     if (typeof window.toast === 'function') window.toast(msg);
@@ -125,8 +204,7 @@
     const prefs = data?.cardPrefs || {};
     const theme = CARD_THEMES[prefs.theme] ? prefs.theme : 'crema';
     const frame = CARD_FRAMES[prefs.frame] ? prefs.frame : 'solid';
-    const tagline = String(prefs.tagline ?? 'Pase de cliente').slice(0, 38);
-    return { theme, frame, tagline };
+    return { theme, frame };
   }
 
   function renderTabs(container) {
@@ -251,8 +329,8 @@
     const shortId = shortClientId(data.id);
     const qrSize = 260;
     const pad = 28;
-    const headerH = 96;
-    const footerH = 44;
+    const headerH = 98;
+    const footerH = 22;
     const width = qrSize + pad * 2;
     const height = headerH + qrSize + footerH + pad;
 
@@ -298,11 +376,11 @@
 
     ctx.fillStyle = palette.text;
     ctx.font = '600 15px system-ui, -apple-system, sans-serif';
-    ctx.fillText(String(data.name || 'Cliente').slice(0, 34), width / 2, 65);
+    ctx.fillText(String(data.name || 'Cliente').slice(0, 34), width / 2, 66);
 
     ctx.fillStyle = palette.sub;
     ctx.font = '500 12px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`ID: ${shortId}`, width / 2, 84);
+    ctx.fillText(`ID: ${shortId}`, width / 2, 86);
 
     const qrUrl = qrApi.buildClientQrImageUrl(data.id, qrSize);
     return new Promise((resolve, reject) => {
@@ -313,10 +391,6 @@
         drawRoundRect(pad - 8, headerH - 8, qrSize + 16, qrSize + 16, 12);
         ctx.fill();
         ctx.drawImage(img, pad, headerH, qrSize, qrSize);
-
-        ctx.fillStyle = palette.sub;
-        ctx.font = '500 13px system-ui, -apple-system, sans-serif';
-        ctx.fillText(prefs.tagline || 'Pase de cliente', width / 2, headerH + qrSize + 28);
         resolve(canvas);
       };
       img.onerror = reject;
@@ -365,6 +439,7 @@
   }
 
   function renderMiTarjeta(data) {
+    ensureTechCardStyles();
     const qrApi = getQrApi();
     if (!qrApi) {
       return `<div class="card"><h3>Mi tarjeta QR</h3><p>No se pudo cargar el módulo QR.</p></div>`;
@@ -382,7 +457,7 @@
       <button
         type="button"
         data-qr-theme="${esc(key)}"
-        style="display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:999px;border:1.5px solid ${key === prefs.theme ? '#2b1b12' : '#d8cfc4'};background:${key === prefs.theme ? '#f3ece4' : '#fff'};color:#2b1b12;font-size:13px;cursor:pointer"
+        style="display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:999px;border:1.5px solid ${key === prefs.theme ? '#2b1b12' : '#d8cfc4'};background:${key === prefs.theme ? '#f3ece4' : '#fff'};color:#2b1b12;font-size:13px;cursor:pointer;transition:transform 160ms ease"
       >
         <span style="width:12px;height:12px;border-radius:50%;background:${t.swatch};border:1px solid rgba(0,0,0,.2)"></span>
         ${esc(t.label)}
@@ -401,8 +476,8 @@
 
     return `
       <div class="card">
-        <div style="display:grid;gap:20px;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));align-items:start">
-          <div style="display:grid;gap:14px">
+        <div style="display:grid;gap:22px;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));align-items:center">
+          <div style="display:grid;gap:16px">
             <div>
               <h3 style="margin:0 0 4px">Personalizar tarjeta QR</h3>
               <p style="margin:0;color:#7a6a5e;font-size:13px">Elige el color y marco que saldrán en tu PNG descargable.</p>
@@ -415,23 +490,25 @@
               <div style="font-size:13px;color:#6c584c;margin-bottom:8px">Marco</div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">${frameButtons}</div>
             </div>
-            <label style="display:grid;gap:6px;font-size:13px;color:#6c584c">
-              Frase corta en la tarjeta
-              <input id="qr-tagline-input" maxlength="38" value="${esc(prefs.tagline)}" placeholder="Ej. Pase de cliente">
-            </label>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button type="button" id="qr-save-custom">Guardar estilo</button>
               <button type="button" class="s" id="qr-download-custom">Descargar QR (PNG)</button>
             </div>
           </div>
 
-          <div style="display:flex;justify-content:center">
-            <div style="display:flex;flex-direction:column;align-items:center;gap:8px;padding:22px;border-radius:${frameCfg.radius}px;background:${palette.bg};border:${borderStyle};max-width:310px;width:100%;text-align:center;color:${palette.text}">
-              <div style="font-weight:700;font-size:18px">${safeBiz}</div>
-              <div style="font-size:14px;font-weight:600">${safeName}</div>
-              <small style="color:${palette.sub}">ID: ${esc(shortId)}</small>
-              <img src="${imgUrl}" alt="QR de ${safeName}" style="width:210px;height:210px;border-radius:12px;background:${palette.qrBg};padding:10px;border:1px solid #eadfd3">
-              <small style="color:${palette.sub}">${esc(prefs.tagline)}</small>
+          <div class="grace-qr-stage">
+            <div
+              class="grace-qr-holo grace-qr-pulse"
+              data-qr-tilt
+              style="--g-glow:${palette.glow};--g-laser:${palette.laser};display:flex;flex-direction:column;align-items:center;gap:10px;padding:24px;border-radius:${frameCfg.radius}px;background:${palette.bg};border:${borderStyle};max-width:310px;width:100%;text-align:center;color:${palette.text};box-shadow:0 16px 34px ${palette.glow}"
+            >
+              <div style="position:relative;z-index:1;font-weight:700;font-size:18px;letter-spacing:0.3px">${safeBiz}</div>
+              <div style="position:relative;z-index:1;font-size:14px;font-weight:600">${safeName}</div>
+              <small style="position:relative;z-index:1;color:${palette.sub};letter-spacing:0.8px">ID: ${esc(shortId)}</small>
+              <div class="grace-qr-framebox" style="position:relative;z-index:1;background:${palette.qrBg}">
+                <img src="${imgUrl}" alt="QR de ${safeName}" style="display:block;width:210px;height:210px;border-radius:8px">
+                <div class="grace-qr-laser"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -570,7 +647,34 @@
     dlg.showModal();
   }
 
+  function bindCardTilt(container) {
+    const card = container.querySelector('[data-qr-tilt]');
+    if (!card) return;
+
+    const reset = () => {
+      card.style.transform = 'rotateX(0deg) rotateY(0deg)';
+      card.style.setProperty('--gx', '50%');
+      card.style.setProperty('--gy', '20%');
+    };
+
+    card.onpointermove = e => {
+      const rect = card.getBoundingClientRect();
+      const px = (e.clientX - rect.left) / rect.width;
+      const py = (e.clientY - rect.top) / rect.height;
+      const rx = (0.5 - py) * 14;
+      const ry = (px - 0.5) * 16;
+      card.style.transform = `rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+      card.style.setProperty('--gx', `${(px * 100).toFixed(0)}%`);
+      card.style.setProperty('--gy', `${(py * 100).toFixed(0)}%`);
+    };
+
+    card.onpointerleave = reset;
+    card.onpointercancel = reset;
+  }
+
   function bindEvents(container, data) {
+    bindCardTilt(container);
+
     container.querySelectorAll('[data-go-tab]').forEach(btn => {
       btn.onclick = () => {
         activeTab = btn.dataset.goTab;
@@ -597,16 +701,6 @@
         renderClientView(container);
       };
     });
-
-    const taglineInput = container.querySelector('#qr-tagline-input');
-    if (taglineInput) {
-      taglineInput.oninput = () => {
-        homeData = {
-          ...(homeData || {}),
-          cardPrefs: { ...getCardPrefs(homeData), tagline: taglineInput.value.slice(0, 38) }
-        };
-      };
-    }
 
     const saveBtn = container.querySelector('#qr-save-custom');
     if (saveBtn) {
