@@ -62,16 +62,20 @@ function saveRateConfigLocally(points, unitDollars) {
   } catch {}
 }
 
+function normalizeLevelsList(raw) {
+  if (!Array.isArray(raw) || !raw.length) return DEFAULT_LEVELS;
+  return raw.map((l, idx) => ({
+    id: l.id ?? idx + 1,
+    name: String(l.name || `Nivel ${idx + 1}`).trim(),
+    min: Math.max(0, Math.trunc(Number(l.min ?? 0))),
+    perk: String(l.perk || '').trim()
+  }));
+}
+
 function loadSavedLevels() {
   try {
     const raw = JSON.parse(localStorage.getItem(LEVELS_STORAGE_KEY) || 'null');
-    if (!Array.isArray(raw) || !raw.length) return DEFAULT_LEVELS;
-    return raw.map((l, idx) => ({
-      id: l.id ?? idx + 1,
-      name: String(l.name || `Nivel ${idx + 1}`).trim(),
-      min: Math.max(0, Math.trunc(Number(l.min ?? 0))),
-      perk: String(l.perk || '').trim()
-    }));
+    return normalizeLevelsList(raw);
   } catch {
     return DEFAULT_LEVELS;
   }
@@ -79,7 +83,7 @@ function loadSavedLevels() {
 
 function saveLevelsLocally(levels) {
   try {
-    localStorage.setItem(LEVELS_STORAGE_KEY, JSON.stringify(levels));
+    localStorage.setItem(LEVELS_STORAGE_KEY, JSON.stringify(normalizeLevelsList(levels)));
   } catch {}
 }
 
@@ -135,8 +139,11 @@ function normalizeSettingsRow(row = {}) {
     ? parsedUnit
     : (savedRate.unitDollars ?? 1);
 
-  if (Array.isArray(row.levels_json) && row.levels_json.length) {
-    saveLevelsLocally(row.levels_json);
+  const hasRemoteLevels = Array.isArray(row.levels_json) && row.levels_json.length > 0;
+  const levels = hasRemoteLevels ? normalizeLevelsList(row.levels_json) : loadSavedLevels();
+
+  if (hasRemoteLevels) {
+    saveLevelsLocally(levels);
   }
 
   return {
@@ -145,7 +152,8 @@ function normalizeSettingsRow(row = {}) {
     delivery_phone: normalizePhone(rawPhone) || FALLBACK_WA_PHONE,
     alerts_muted: Boolean(alertsMuted),
     points_per_dollar: pointsPerDollar,
-    points_unit_dollars: pointsUnitDollars
+    points_unit_dollars: pointsUnitDollars,
+    levels
   };
 }
 
@@ -404,7 +412,7 @@ async function api(action, payload = {}) {
         alertsMuted: Boolean(fresh.alerts_muted),
         rate: Number(fresh.points_per_dollar ?? 10),
         rateUnitDollars: Number(fresh.points_unit_dollars ?? 1),
-        levels: loadSavedLevels(),
+        levels: fresh.levels || loadSavedLevels(),
         rewards: mapRewardRows(rewardRows),
         promos: []
       };
@@ -761,7 +769,8 @@ async function api(action, payload = {}) {
     case 'level':
     case 'save_level':
     case 'update_level': {
-      const currentLevels = loadSavedLevels();
+      const settings = await fetchStoreSettingsOnce(true);
+      const currentLevels = normalizeLevelsList(settings.levels || loadSavedLevels());
       const targetId = payload.id;
       const name = String(payload.name ?? '').trim();
       const minRaw = payload.min ?? payload.min_cents ?? payload.minCents ?? 0;
@@ -782,17 +791,16 @@ async function api(action, payload = {}) {
         nextLevels = [...currentLevels, { id: targetId ?? nextId, name, min, perk }];
       }
 
-      saveLevelsLocally(nextLevels);
-
-      try {
-        await sbFrom('store_settings?id=eq.1', {
-          method: 'PATCH',
-          body: { levels_json: nextLevels }
-        });
-        invalidateSettingsCache();
-      } catch {
-        // Mantiene guardado local si store_settings no tiene levels_json
+      const updated = await sbFrom('store_settings?id=eq.1', {
+        method: 'PATCH',
+        body: { levels_json: nextLevels }
+      });
+      if (!Array.isArray(updated) || updated.length === 0) {
+        throw new Error('No se guardaron los niveles en Supabase (revisa RLS/UPDATE en store_settings).');
       }
+
+      saveLevelsLocally(nextLevels);
+      invalidateSettingsCache();
 
       const saved = nextLevels.find(l => String(l.id) === String(targetId)) || nextLevels[nextLevels.length - 1];
       return { ok: true, level: saved, levels: nextLevels };
@@ -1012,7 +1020,7 @@ async function api(action, payload = {}) {
         deliveryPhone: settings.delivery_phone || FALLBACK_WA_PHONE,
         rate: Number(settings.points_per_dollar ?? 10),
         rateUnitDollars: Number(settings.points_unit_dollars ?? 1),
-        levels: loadSavedLevels(),
+        levels: settings.levels || loadSavedLevels(),
         menu,
         orders,
         rewards: mapRewardRows(rewardRows),
