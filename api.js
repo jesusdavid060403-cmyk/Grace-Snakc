@@ -2,6 +2,7 @@ const SUPABASE_URL = 'https://biksrualnwjhntzeyfvk.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_Gl3BcvT1vcHVGWcceHmYqQ_3KucTxOU';
 const SESSION_KEY = 'grace_session_user';
 const CARD_PREFS_PREFIX = 'grace_card_prefs_';
+const RATE_STORAGE_KEY = 'grace_points_rate';
 const FALLBACK_WA_PHONE = '584120614939';
 
 const DEFAULT_MENU = [
@@ -40,6 +41,24 @@ function saveSession(u) {
   else sessionStorage.removeItem(SESSION_KEY);
 }
 
+function loadSavedRate() {
+  try {
+    const raw = localStorage.getItem(RATE_STORAGE_KEY);
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveRateLocally(rate) {
+  const num = Number(rate);
+  if (!Number.isFinite(num) || num <= 0) return;
+  try {
+    localStorage.setItem(RATE_STORAGE_KEY, String(num));
+  } catch {}
+}
+
 function loadCardPrefs(userId) {
   if (!userId) return {};
   try {
@@ -73,14 +92,19 @@ function normalizeSettingsRow(row = {}) {
   const businessName = row.business_name ?? row.nombre_de_la_empresa ?? 'GRACE Snacks';
   const rawPhone = row.delivery_phone ?? row['teléfono de entrega'] ?? row.telefono_de_entrega ?? FALLBACK_WA_PHONE;
   const alertsMuted = row.alerts_muted ?? row.alertas_silenciadas ?? false;
-  const pointsPerDollar = row.points_per_dollar ?? row.puntos_por_dolar ?? 10;
+  const rawRate = row.points_per_dollar ?? row.puntos_por_dolar;
+  const parsedRate = Number(rawRate);
+  const localRate = loadSavedRate();
+  const pointsPerDollar = Number.isFinite(parsedRate) && parsedRate > 0
+    ? parsedRate
+    : (localRate ?? 10);
 
   return {
     id: row.id ?? 1,
     business_name: String(businessName || 'GRACE Snacks'),
     delivery_phone: normalizePhone(rawPhone) || FALLBACK_WA_PHONE,
     alerts_muted: Boolean(alertsMuted),
-    points_per_dollar: Number(pointsPerDollar ?? 10)
+    points_per_dollar: pointsPerDollar
   };
 }
 
@@ -152,7 +176,16 @@ async function fetchStoreSettingsOnce(force = false) {
   if (!force && settingsInflight) return settingsInflight;
 
   settingsInflight = (async () => {
-    const rows = await safeSelect('store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted', []);
+    let rows = await safeSelect(
+      'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar',
+      []
+    );
+    if (!rows.length) {
+      rows = await safeSelect(
+        'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted',
+        []
+      );
+    }
     const normalized = normalizeSettingsRow(rows[0] || {});
     settingsCache = { data: normalized, expiresAt: Date.now() + 15000 };
     return normalized;
@@ -279,6 +312,10 @@ async function api(action, payload = {}) {
       if (typeof payload.deliveryPhone === 'string') patch.delivery_phone = normalizePhone(payload.deliveryPhone) || null;
       if (typeof payload.business_name === 'string' && payload.business_name.trim()) patch.business_name = payload.business_name.trim();
       if (typeof payload.alerts_muted === 'boolean') patch.alerts_muted = payload.alerts_muted;
+      if (payload.rate !== undefined && Number.isFinite(Number(payload.rate)) && Number(payload.rate) > 0) {
+        patch.points_per_dollar = Number(payload.rate);
+        saveRateLocally(patch.points_per_dollar);
+      }
 
       if (Object.keys(patch).length > 0) {
         if (currentUser?.id && patch.delivery_phone !== undefined && Object.keys(patch).length === 1) {
@@ -341,12 +378,14 @@ async function api(action, payload = {}) {
     }
 
     case 'dashboard': {
-      const [users, orders, moves] = await Promise.all([
+      const [users, orders, moves, settings] = await Promise.all([
         safeSelect('users?select=id,full_name,phone,role,points,spend_cents&limit=100', []),
         safeSelect('orders?select=id,user_id,created_at,customer_name,customer_phone,target_phone,items,total_cents,address,status&order=created_at.desc&limit=50', []),
-        safeSelect('point_moves?select=created_at,reason,points&order=created_at.desc&limit=30', [])
+        safeSelect('point_moves?select=created_at,reason,points&order=created_at.desc&limit=30', []),
+        fetchStoreSettingsOnce(false)
       ]);
 
+      const rate = Number(settings.points_per_dollar ?? 10);
       const usersById = new Map(users.map(u => [String(u.id), u]));
       const totalRevenueCents = users.reduce((s, u) => s + Number(u.spend_cents || 0), 0);
       const totalPoints = users.reduce((s, u) => s + Number(u.points || 0), 0);
@@ -369,7 +408,7 @@ async function api(action, payload = {}) {
         .filter(o => o.status === 'sent' || o.status === 'sent_to_whatsapp')
         .map(o => {
           const cents = computeOrderTotalCents(o);
-          const pts = Math.round((cents / 100) * 10);
+          const pts = Math.round((cents / 100) * rate);
           return {
             id: o.id,
             date: (o.created_at || '').slice(0, 10) || 'Hoy',
@@ -452,6 +491,21 @@ async function api(action, payload = {}) {
         saveSession({ ...currentUser, points: Number(row.new_points) });
       }
       return { ok: true, ...row };
+    }
+
+    case 'rate': {
+      const nextRate = Number(payload.rate);
+      if (!Number.isFinite(nextRate) || nextRate <= 0) {
+        throw new Error('Ingresa una tasa de puntos válida mayor a 0.');
+      }
+      saveRateLocally(nextRate);
+      try {
+        await patchStoreSettingsSafe({ points_per_dollar: nextRate });
+      } catch {
+        // Mantiene guardado local si la columna/RLS aún no está configurada en Supabase
+      }
+      invalidateSettingsCache();
+      return { ok: true, rate: nextRate };
     }
 
     case 'reward': {
@@ -818,7 +872,6 @@ async function api(action, payload = {}) {
       return { order: orderRow, delivery_phone: targetPhone, waUrl: buildWaUrl(targetPhone, text) };
     }
 
-    case 'rate':
     case 'level':
     case 'promo':
     case 'togglePromo':
