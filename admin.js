@@ -217,11 +217,13 @@ const admin = (() => {
         ? `Hoy (día ${b.todayDom}) toca envío programado.`
         : `Hoy es día ${b.todayDom} (programado en días: ${(b.campaign.days || []).join(', ')}). Puedes probar la cola en cualquier momento:`;
 
-      const outboxRows = (b.outbox || []).map(m => {
+      const outbox = b.outbox || [];
+      const shortOutboxId = createShortIdMap([...outbox].reverse().map(m => m.id));
+      const outboxRows = outbox.map(m => {
         const canRetry = m.status === 'failed_retryable' || m.status === 'failed_final';
         const errTxt = m.lastError ? `<br><small>${esc(m.lastError)}</small>` : '';
         return [
-          `#${m.id}`,
+          `#${shortOutboxId(m.id)}`,
           esc(m.name || 'Cliente'),
           esc(m.toPhone || ''),
           `${esc(m.status)} (${m.attempts || 0}/${m.maxAttempts || 3})${errTxt}`,
