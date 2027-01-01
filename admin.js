@@ -93,7 +93,21 @@ const admin = (() => {
         }
       },
       level: id => edit('level', 'Nivel', { name: 'Nombre', min: 'Desde (centavos)', perk: 'Beneficio' }, (c.levels || []).find(x => x.id == id) || { name: '', min: 0, perk: '' }),
-      rate: () => modal('Puntos por $1', [['rate', 'Puntos', c.rate]], send('rate')),
+      rate: () => modal(
+        'Costeo de puntos',
+        [
+          ['points', 'Puntos a otorgar', c.rate ?? 10],
+          ['dollars', 'Por cada cuántos $ (ej. 1, 5, 10)', c.rateUnitDollars ?? 1]
+        ],
+        async f => {
+          await api('rate', {
+            rate: Number(f.points),
+            unitDollars: Number(f.dollars)
+          });
+          toast('Costeo de puntos actualizado ✔');
+          await redraw();
+        }
+      ),
       reward: id => edit('reward', 'Recompensa', { name: 'Nombre', info: 'Descripción', cost: 'Puntos', stock: 'Disponibles', active: 'Activa (1 sí, 0 no)' }, (c.rewards || []).find(x => x.id == id) || { active: 1 }),
       toggleReward: async id => { await api('toggleReward', { id }); toast('Estado de recompensa actualizado ✔'); await redraw(); },
       promo: id => edit('promo', 'Promoción', { name: 'Nombre', kind: 'multiplier o bonus', value: 'Valor', start: 'Desde (AAAA-MM-DD)', finish: 'Hasta (AAAA-MM-DD)', active: 'Activa (1 sí, 0 no)' }, (c.promos || []).find(x => x.id == id) || { kind: 'multiplier', value: 2, active: 1 }),
@@ -245,7 +259,9 @@ const admin = (() => {
 
       html = cfgForm + queueCard + card('Clientes elegibles hoy', table(['Cliente', 'Nivel / Saldo', 'Cola / Enlace'], batchRows));
     } else if (activeTab === 'Niveles') {
-      html = btn('rate', `${c.rate} puntos por $1 · cambiar`) +
+      const unit = Number(c.rateUnitDollars || 1);
+      const rateLabel = unit === 1 ? `${c.rate} puntos por $1` : `${c.rate} puntos cada $${unit}`;
+      html = btn('rate', `${rateLabel} · cambiar`) +
         (c.levels || []).map(l => card(esc(l.name), `<p>Desde ${money(l.min)} · ${esc(l.perk)}</p>` + btn('level', 'Editar', l.id, 's'))).join('');
     } else if (activeTab === 'Recompensas') {
       html = btn('reward', '+ Nueva') +
