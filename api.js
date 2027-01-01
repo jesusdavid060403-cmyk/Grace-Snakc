@@ -220,8 +220,9 @@ async function fetchStoreSettingsOnce(force = false) {
 async function patchStoreSettingsSafe(patch) {
   const entries = Object.entries(patch).filter(([, v]) => v !== undefined);
   if (!entries.length) return;
+  let updated;
   try {
-    await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: patch });
+    updated = await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: patch });
   } catch {
     const esPatch = {};
     if (patch.business_name !== undefined) esPatch.nombre_de_la_empresa = patch.business_name;
@@ -229,7 +230,12 @@ async function patchStoreSettingsSafe(patch) {
     if (patch.alerts_muted !== undefined) esPatch.alertas_silenciadas = patch.alerts_muted;
     if (patch.points_per_dollar !== undefined) esPatch.puntos_por_dolar = patch.points_per_dollar;
     if (patch.points_unit_dollars !== undefined) esPatch.unidad_dolar_puntos = patch.points_unit_dollars;
-    if (Object.keys(esPatch).length) await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: esPatch });
+    if (Object.keys(esPatch).length) {
+      updated = await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: esPatch });
+    }
+  }
+  if (!Array.isArray(updated) || updated.length === 0) {
+    throw new Error('No se guardó en store_settings (revisa RLS/UPDATE en Supabase).');
   }
 }
 
@@ -574,6 +580,68 @@ async function api(action, payload = {}) {
       return { ok: true, ...row, points_earned: expectedPoints };
     }
 
+    case 'bonus':
+    case 'grant_bonus': {
+      const userId = payload.id ?? payload.user_id ?? payload.userId;
+      const points = Math.trunc(Number(payload.points ?? payload.amount ?? 0));
+      const reason = String(payload.reason || payload.note || 'Bonificación manual').trim() || 'Bonificación manual';
+
+      if (!userId) throw new Error('Falta el ID del cliente.');
+      if (!Number.isFinite(points) || points === 0) {
+        throw new Error('Ingresa una cantidad de puntos distinta de 0.');
+      }
+
+      let newPoints;
+      let rpcOk = false;
+
+      try {
+        const rpcRes = await sbRpc('grant_bonus', {
+          p_user_id: userId,
+          p_points: points,
+          p_reason: reason
+        });
+        const row = Array.isArray(rpcRes) ? rpcRes[0] : rpcRes;
+        if (row && (row.ok === true || row.new_points !== undefined)) {
+          rpcOk = true;
+          newPoints = Number(row.new_points);
+        }
+      } catch {
+        rpcOk = false;
+      }
+
+      if (!rpcOk) {
+        const uRows = await safeSelect(
+          `users?id=eq.${encodeURIComponent(userId)}&select=id,points`,
+          []
+        );
+        const u = uRows[0];
+        if (!u) throw new Error('Cliente no encontrado.');
+
+        newPoints = Math.max(0, Number(u.points || 0) + points);
+        const updatedUser = await sbFrom(`users?id=eq.${encodeURIComponent(userId)}`, {
+          method: 'PATCH',
+          body: { points: newPoints }
+        });
+        if (!Array.isArray(updatedUser) || updatedUser.length === 0) {
+          throw new Error('No se pudo bonificar puntos (revisa RLS o crea grant_bonus en Supabase).');
+        }
+
+        const insertedMove = await sbFrom('point_moves', {
+          method: 'POST',
+          body: { user_id: userId, reason, points }
+        });
+        if (!Array.isArray(insertedMove) || insertedMove.length === 0) {
+          throw new Error('No se pudo guardar el movimiento en point_moves (revisa RLS).');
+        }
+      }
+
+      if (currentUser?.id === userId && Number.isFinite(newPoints)) {
+        saveSession({ ...currentUser, points: newPoints });
+      }
+
+      return { ok: true, new_points: newPoints };
+    }
+
     case 'void': {
       const purchaseId = payload.id;
       if (!purchaseId) throw new Error('Falta el ID de la compra.');
@@ -650,14 +718,10 @@ async function api(action, payload = {}) {
         throw new Error('Ingresa un monto en $ válido mayor a 0.');
       }
       saveRateConfigLocally(nextRate, nextUnit);
-      try {
-        await patchStoreSettingsSafe({
-          points_per_dollar: nextRate,
-          points_unit_dollars: nextUnit
-        });
-      } catch {
-        // Mantiene guardado local si la columna/RLS aún no está configurada en Supabase
-      }
+      await patchStoreSettingsSafe({
+        points_per_dollar: nextRate,
+        points_unit_dollars: nextUnit
+      });
       invalidateSettingsCache();
       return { ok: true, rate: nextRate, unitDollars: nextUnit };
     }
@@ -845,343 +909,49 @@ async function api(action, payload = {}) {
           : Promise.resolve([])
       ]);
 
-      const dbUser = userRows[0];
-      const livePoints = dbUser?.points !== undefined ? Number(dbUser.points) : Number(currentUser?.points ?? 0);
-      if (currentUser?.id && dbUser?.points !== undefined && livePoints !== Number(currentUser?.points ?? 0)) {
-        saveSession({ ...currentUser, points: livePoints });
+      const dbUser = userRows[0] || {};
+      const points = Number(dbUser.points ?? currentUser?.points ?? 0);
+      const spend = Number(dbUser.spend_cents ?? currentUser?.spend_cents ?? 0);
+
+      if (currentUser?.id && dbUser.points !== undefined) {
+        saveSession({ ...currentUser, points, spend_cents: spend });
       }
 
-      const phone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
       const menu = prodRows.length
-        ? prodRows.map((p, idx) => ({
-            id: p.id ?? `prod-${idx}`,
-            name: p.name || p.title || 'Producto',
-            desc: p.description || p.desc || '',
-            priceCents: Number(p.price_cents ?? p.priceCents ?? 0)
+        ? prodRows.map(p => ({
+            id: p.id,
+            name: p.name || 'Producto',
+            desc: '',
+            priceCents: Number(p.price_cents || 0)
           }))
         : DEFAULT_MENU;
 
-      const deliveries = ordRows.map(o => ({
+      const orders = ordRows.map(o => ({
         id: o.id,
         date: (o.created_at || '').slice(0, 10) || 'Hoy',
         items: Array.isArray(o.items) ? o.items : [],
         totalCents: computeOrderTotalCents(o),
-        status: o.status === 'sent' || o.status === 'sent_to_whatsapp' ? 'sent' : 'pending'
+        status: o.status || 'pending'
       }));
 
-      const sentOrdersCount = deliveries.filter(d => d.status === 'sent').length;
-      const cardPrefs = loadCardPrefs(currentUser?.id);
-
       return {
-        user: currentUser,
-        id: currentUser?.id ?? '',
-        name: currentUser?.name || '',
-        phone: currentUser?.phone || '',
-        balance: livePoints,
+        user: currentUser ? { ...currentUser, points, spend_cents: spend } : null,
         businessName: settings.business_name || 'GRACE Snacks',
-        deliveryPhone: phone,
-        storePhone: phone,
-        alertsMuted: Boolean(settings.alerts_muted),
-        alerts,
-        badges: alerts.badges,
-        menu,
-        deliveries,
-        sentOrdersCount,
-        hasSentNotification: sentOrdersCount > 0,
-        cardPrefs,
-        rewards: mapRewardRows(rewardRows),
-        promos: [],
+        deliveryPhone: settings.delivery_phone || FALLBACK_WA_PHONE,
+        rate: Number(settings.points_per_dollar ?? 10),
+        rateUnitDollars: Number(settings.points_unit_dollars ?? 1),
         levels: DEFAULT_LEVELS,
-        moves: act.moves,
+        menu,
+        orders,
+        rewards: mapRewardRows(rewardRows),
         purchases: act.purchases,
-        redemptions: act.redemptions
+        redemptions: act.redemptions,
+        moves: act.moves,
+        alerts
       };
     }
-
-    case 'cardPrefs': {
-      if (!currentUser?.id) throw new Error('Inicia sesión para configurar tu tarjeta');
-      const prefs = saveCardPrefs(currentUser.id, payload || {});
-      return { ok: true, cardPrefs: prefs, prefs };
-    }
-
-    case 'profile': {
-      if (!currentUser?.id) throw new Error('Inicia sesión para actualizar tu perfil');
-      const nextName = String(payload.name ?? payload.fullName ?? '').trim();
-      if (nextName.length < 2) throw new Error('Ingresa tu nombre y apellido (mínimo 2 caracteres).');
-      try {
-        await sbFrom(`users?id=eq.${encodeURIComponent(currentUser.id)}`, { method: 'PATCH', body: { full_name: nextName } });
-      } catch {}
-      const updated = { ...currentUser, name: nextName };
-      saveSession(updated);
-      return { ok: true, user: updated, name: nextName };
-    }
-
-    case 'activity':
-    case 'moves':
-      return await loadUserActivity(currentUser?.id);
-
-    case 'toggleAlerts': {
-      const current = await fetchStoreSettingsOnce(true);
-      const nextMuted = !Boolean(current.alerts_muted);
-      await patchStoreSettingsSafe({ alerts_muted: nextMuted });
-      invalidateSettingsCache();
-      return { alertsMuted: nextMuted };
-    }
-
-    case 'setDeliveryPhone': {
-      if (!currentUser?.id) throw new Error('Inicia sesión como administrador');
-      const phone = await sbRpc('set_delivery_phone', {
-        p_admin_id: currentUser.id,
-        p_phone: normalizePhone(payload.phone ?? '')
-      });
-      invalidateSettingsCache();
-      return { delivery_phone: phone };
-    }
-
-    case 'requestPasswordReset': {
-      const reqId = await sbRpc('request_password_reset', { p_phone: payload.phone });
-      return { id: reqId };
-    }
-
-    case 'resetPasswordWithCode': {
-      try {
-        const ok = await sbRpc('reset_password_with_code', {
-          p_phone: payload.phone,
-          p_recovery_code: payload.recoveryCode,
-          p_new_password: payload.newPassword
-        });
-        return { ok: Boolean(ok) };
-      } catch {
-        await sbRpc('request_password_reset', { p_phone: payload.phone });
-        throw new Error('Solicitud registrada. Falta activar el RPC reset_password_with_code en Supabase.');
-      }
-    }
-
-    case 'listPasswordResetRequests':
-      return await safeSelect('password_reset_requests?status=eq.pending&select=id,user_id,phone,status&limit=50', []);
-
-    case 'approvePasswordReset': {
-      if (!currentUser?.id) throw new Error('Inicia sesión como administrador');
-      const tempPass = await sbRpc('approve_password_reset', {
-        p_admin_id: currentUser.id,
-        p_request_id: payload.requestId,
-        p_temp_password: payload.tempPassword
-      });
-      return { tempPassword: tempPass };
-    }
-
-    case 'changePassword': {
-      if (!currentUser?.id) throw new Error('Inicia sesión para cambiar la contraseña');
-      await sbRpc('change_my_password', {
-        p_user_id: currentUser.id,
-        p_current_password: payload.currentPassword,
-        p_new_password: payload.newPassword
-      });
-      const updated = { ...currentUser, mustChangePassword: false };
-      saveSession(updated);
-      return { ok: true, user: updated };
-    }
-
-    case 'delivery':
-    case 'createOrder': {
-      if (!currentUser?.id) throw new Error('Inicia sesión para enviar el pedido');
-      const settings = await fetchStoreSettingsOnce(false);
-      const targetPhone = normalizePhone(settings.delivery_phone) || FALLBACK_WA_PHONE;
-      const items = Array.isArray(payload.items) ? payload.items : [];
-      const totalCents = Number(
-        payload.total_cents ??
-        items.reduce((acc, i) => acc + Number(i.qty || 0) * Number(i.priceCents ?? i.price_cents ?? 0), 0)
-      );
-
-      let orderRow = null;
-      try {
-        const rows = await sbFrom('orders', {
-          method: 'POST',
-          body: {
-            user_id: currentUser.id,
-            customer_name: payload.fullName || currentUser.name || 'Cliente',
-            customer_phone: currentUser.phone || '',
-            address: payload.address || '',
-            items,
-            total_cents: totalCents,
-            target_phone: targetPhone,
-            delivery_mode: 'whatsapp_assisted',
-            status: 'pending'
-          }
-        });
-        orderRow = rows[0] || null;
-      } catch {
-        orderRow = null;
-      }
-
-      const lines = items.map(i => `• ${i.qty}x ${i.name}`).join('\n');
-      const text = [
-        `Hola ${settings.business_name || 'GRACE Snacks'}, soy ${payload.fullName || currentUser.name || 'Cliente'}.`,
-        lines ? `Pedido:\n${lines}` : '',
-        `Total: $${(totalCents / 100).toFixed(2)}`,
-        payload.address ? `Dirección: ${payload.address}` : '',
-        payload.note ? `Nota: ${payload.note}` : ''
-      ].filter(Boolean).join('\n');
-
-      return { order: orderRow, delivery_phone: targetPhone, waUrl: buildWaUrl(targetPhone, text) };
-    }
-
-    case 'level':
-    case 'promo':
-    case 'togglePromo':
-    case 'bonus':
-    case 'resetPassword':
-    case 'reset':
-      return { ok: true };
-
-    case 'devRoleSwitch':
-      throw new Error('Modo prueba desactivado: inicia sesión con tu cuenta real.');
 
     default:
       throw new Error(`Acción no soportada en api.js: ${action}`);
   }
 }
-
-(() => {
-  const PENDING_QR_KEY = 'grace_pending_qr_client';
-  const PENDING_QR_TS_KEY = 'grace_pending_qr_ts';
-  const MAX_AGE_MS = 1000 * 60 * 30; // 30 minutos
-
-  function extractIdFromLocation() {
-    const qrApi = window.graceQr || window.qr;
-    const hash = location.hash || '';
-    const search = location.search || '';
-
-    if (qrApi?.extractClientId) {
-      const fromHash = hash.includes('client=') ? qrApi.extractClientId(hash) : '';
-      if (fromHash) return fromHash;
-      const fromQuery = new URLSearchParams(search).get('client');
-      if (fromQuery) return qrApi.extractClientId(fromQuery);
-    }
-
-    const match = hash.match(/#?client=([^&\s]+)/i);
-    if (match?.[1]) return decodeURIComponent(match[1]).trim();
-
-    const qId = new URLSearchParams(search).get('client');
-    return qId ? decodeURIComponent(qId).trim() : '';
-  }
-
-  function savePendingQrClient(clientId) {
-    const clean = String(clientId || '').trim();
-    if (!clean) return;
-    const now = String(Date.now());
-    try {
-      sessionStorage.setItem(PENDING_QR_KEY, clean);
-      sessionStorage.setItem(PENDING_QR_TS_KEY, now);
-    } catch {}
-    try {
-      localStorage.setItem(PENDING_QR_KEY, clean);
-      localStorage.setItem(PENDING_QR_TS_KEY, now);
-    } catch {}
-  }
-
-  function readPendingQrClient() {
-    let id = '';
-    let ts = 0;
-    try {
-      id = (sessionStorage.getItem(PENDING_QR_KEY) || '').trim();
-      ts = Number(sessionStorage.getItem(PENDING_QR_TS_KEY) || 0);
-    } catch {}
-
-    if (!id) {
-      try {
-        id = (localStorage.getItem(PENDING_QR_KEY) || '').trim();
-        ts = Number(localStorage.getItem(PENDING_QR_TS_KEY) || 0);
-      } catch {}
-    }
-
-    if (!id) return '';
-    if (ts && Date.now() - ts > MAX_AGE_MS) {
-      clearPendingQrClient();
-      return '';
-    }
-    return id;
-  }
-
-  function clearPendingQrClient() {
-    try {
-      sessionStorage.removeItem(PENDING_QR_KEY);
-      sessionStorage.removeItem(PENDING_QR_TS_KEY);
-    } catch {}
-    try {
-      localStorage.removeItem(PENDING_QR_KEY);
-      localStorage.removeItem(PENDING_QR_TS_KEY);
-    } catch {}
-  }
-
-  function capturePendingQrClient() {
-    const id = extractIdFromLocation();
-    if (id) savePendingQrClient(id);
-    return id;
-  }
-
-  function tryOpenAdminClient(clientId) {
-    const adminApi = window.admin;
-    if (!adminApi) return false;
-
-    const candidates = [
-      adminApi.openClient,
-      adminApi.selectClient,
-      adminApi.open,
-      adminApi.inspectClient,
-      adminApi.showClient
-    ];
-
-    for (const fn of candidates) {
-      if (typeof fn === 'function') {
-        fn.call(adminApi, clientId);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function consumePendingQrClient() {
-    const clientId = readPendingQrClient() || capturePendingQrClient();
-    if (!clientId) return false;
-
-    const opened = tryOpenAdminClient(clientId);
-    if (!opened) return false;
-
-    clearPendingQrClient();
-    if (location.hash.includes('client=') || location.search.includes('client=')) {
-      const url = new URL(location.href);
-      url.hash = '';
-      url.searchParams.delete('client');
-      history.replaceState(null, '', url.pathname + url.search);
-    }
-    return true;
-  }
-
-  capturePendingQrClient();
-  window.addEventListener('hashchange', capturePendingQrClient);
-  window.addEventListener('grace:admin-ready', consumePendingQrClient);
-
-  let retries = 0;
-  const timer = setInterval(() => {
-    retries += 1;
-    if (consumePendingQrClient() || retries >= 20) {
-      clearInterval(timer);
-    }
-  }, 400);
-
-  window.graceApp = {
-    capturePendingQrClient,
-    consumePendingQrClient,
-    readPendingQrClient,
-    clearPendingQrClient
-  };
-
-  document.addEventListener('DOMContentLoaded', () => {
-    if (window.ui && typeof window.ui.start === 'function') {
-      Promise.resolve(window.ui.start()).finally(() => {
-        consumePendingQrClient();
-      });
-    }
-  });
-})();
