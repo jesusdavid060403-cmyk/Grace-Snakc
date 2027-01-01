@@ -4,6 +4,7 @@ const SESSION_KEY = 'grace_session_user';
 const CARD_PREFS_PREFIX = 'grace_card_prefs_';
 const RATE_STORAGE_KEY = 'grace_points_rate';
 const RATE_UNIT_STORAGE_KEY = 'grace_points_unit_dollars';
+const LEVELS_STORAGE_KEY = 'grace_levels_config';
 const FALLBACK_WA_PHONE = '584120614939';
 
 const DEFAULT_MENU = [
@@ -61,6 +62,27 @@ function saveRateConfigLocally(points, unitDollars) {
   } catch {}
 }
 
+function loadSavedLevels() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LEVELS_STORAGE_KEY) || 'null');
+    if (!Array.isArray(raw) || !raw.length) return DEFAULT_LEVELS;
+    return raw.map((l, idx) => ({
+      id: l.id ?? idx + 1,
+      name: String(l.name || `Nivel ${idx + 1}`).trim(),
+      min: Math.max(0, Math.trunc(Number(l.min ?? 0))),
+      perk: String(l.perk || '').trim()
+    }));
+  } catch {
+    return DEFAULT_LEVELS;
+  }
+}
+
+function saveLevelsLocally(levels) {
+  try {
+    localStorage.setItem(LEVELS_STORAGE_KEY, JSON.stringify(levels));
+  } catch {}
+}
+
 function calcPointsForCents(cents, pointsPerUnit = 10, unitDollars = 1) {
   const safePts = Number(pointsPerUnit) > 0 ? Number(pointsPerUnit) : 10;
   const safeUnit = Number(unitDollars) > 0 ? Number(unitDollars) : 1;
@@ -112,6 +134,10 @@ function normalizeSettingsRow(row = {}) {
   const pointsUnitDollars = Number.isFinite(parsedUnit) && parsedUnit > 0
     ? parsedUnit
     : (savedRate.unitDollars ?? 1);
+
+  if (Array.isArray(row.levels_json) && row.levels_json.length) {
+    saveLevelsLocally(row.levels_json);
+  }
 
   return {
     id: row.id ?? 1,
@@ -192,9 +218,15 @@ async function fetchStoreSettingsOnce(force = false) {
 
   settingsInflight = (async () => {
     let rows = await safeSelect(
-      'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar,points_unit_dollars',
+      'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar,points_unit_dollars,levels_json',
       []
     );
+    if (!rows.length) {
+      rows = await safeSelect(
+        'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar,points_unit_dollars',
+        []
+      );
+    }
     if (!rows.length) {
       rows = await safeSelect(
         'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar',
@@ -372,7 +404,7 @@ async function api(action, payload = {}) {
         alertsMuted: Boolean(fresh.alerts_muted),
         rate: Number(fresh.points_per_dollar ?? 10),
         rateUnitDollars: Number(fresh.points_unit_dollars ?? 1),
-        levels: DEFAULT_LEVELS,
+        levels: loadSavedLevels(),
         rewards: mapRewardRows(rewardRows),
         promos: []
       };
@@ -726,6 +758,46 @@ async function api(action, payload = {}) {
       return { ok: true, rate: nextRate, unitDollars: nextUnit };
     }
 
+    case 'level':
+    case 'save_level':
+    case 'update_level': {
+      const currentLevels = loadSavedLevels();
+      const targetId = payload.id;
+      const name = String(payload.name ?? '').trim();
+      const minRaw = payload.min ?? payload.min_cents ?? payload.minCents ?? 0;
+      const min = Math.max(0, Math.trunc(Number(minRaw) || 0));
+      const perk = String(payload.perk ?? payload.benefit ?? '').trim();
+
+      if (!name) throw new Error('Escribe el nombre del nivel.');
+
+      let nextLevels;
+      const idx = currentLevels.findIndex(l => String(l.id) === String(targetId));
+
+      if (idx >= 0) {
+        nextLevels = currentLevels.map((l, i) =>
+          i === idx ? { ...l, name, min, perk } : l
+        );
+      } else {
+        const nextId = currentLevels.reduce((m, l) => Math.max(m, Number(l.id) || 0), 0) + 1;
+        nextLevels = [...currentLevels, { id: targetId ?? nextId, name, min, perk }];
+      }
+
+      saveLevelsLocally(nextLevels);
+
+      try {
+        await sbFrom('store_settings?id=eq.1', {
+          method: 'PATCH',
+          body: { levels_json: nextLevels }
+        });
+        invalidateSettingsCache();
+      } catch {
+        // Mantiene guardado local si store_settings no tiene levels_json
+      }
+
+      const saved = nextLevels.find(l => String(l.id) === String(targetId)) || nextLevels[nextLevels.length - 1];
+      return { ok: true, level: saved, levels: nextLevels };
+    }
+
     case 'reward': {
       const name = String(payload.name || '').trim();
       if (!name) throw new Error('Escribe el nombre del premio o canje.');
@@ -940,7 +1012,7 @@ async function api(action, payload = {}) {
         deliveryPhone: settings.delivery_phone || FALLBACK_WA_PHONE,
         rate: Number(settings.points_per_dollar ?? 10),
         rateUnitDollars: Number(settings.points_unit_dollars ?? 1),
-        levels: DEFAULT_LEVELS,
+        levels: loadSavedLevels(),
         menu,
         orders,
         rewards: mapRewardRows(rewardRows),
