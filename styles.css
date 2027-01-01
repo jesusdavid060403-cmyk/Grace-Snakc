@@ -96,6 +96,22 @@ form.card{max-width:480px;margin-inline:auto}
 .tour-box p{margin:0 0 12px;color:#4a3b34;line-height:1.45}
 .tour-actions{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 
+/* Ocultar pestaña y vista de Promociones */
+nav [data-tab="Promociones"],
+nav [data-tab="promociones"],
+nav [data-tab="promos"],
+nav [data-view="Promociones"],
+nav [data-view="promociones"],
+nav a[href="#promociones"],
+nav a[href="#promos"],
+nav button[aria-label*="Promociones" i],
+[data-view="Promociones"],
+[data-view="promociones"],
+#tab-promociones,
+#tab-promos,
+#view-promociones,
+#view-promos{display:none!important}
+
 @media print{
   header,nav,.head-actions,.no-print,#toast,.tour-backdrop,.tour-box{display:none!important}
   body{background:#fff;color:#000}
