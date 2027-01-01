@@ -508,16 +508,136 @@ async function api(action, payload = {}) {
       const amount = Number(payload.amount);
       const cents = Math.round(amount * 100);
       if (!payload.id || !Number.isFinite(cents) || cents <= 0) throw new Error('Ingresa un importe válido mayor a $0.00.');
+
+      const settings = await fetchStoreSettingsOnce(false);
+      const rate = Number(settings.points_per_dollar ?? 10);
+      const unitDollars = Number(settings.points_unit_dollars ?? 1);
+      const expectedPoints = calcPointsForCents(cents, rate, unitDollars);
+
       const res = await sbRpc('register_purchase', {
         p_user_id: payload.id,
         p_amount_cents: cents,
         p_idempotency_key: payload.key || null
       });
       const row = Array.isArray(res) ? res[0] : res;
-      if (currentUser?.id === payload.id && row?.new_points !== undefined) {
+
+      const rpcPoints = row?.points_earned !== undefined ? Number(row.points_earned) : expectedPoints;
+      const diffPoints = expectedPoints - rpcPoints;
+
+      if (diffPoints !== 0) {
+        try {
+          const recentPurchases = await safeSelect(
+            `purchases?user_id=eq.${encodeURIComponent(payload.id)}&order=created_at.desc&limit=1&select=id,points_earned,voided`,
+            []
+          );
+          const lastP = recentPurchases[0];
+          if (lastP && !lastP.voided) {
+            await sbFrom(`purchases?id=eq.${encodeURIComponent(lastP.id)}`, {
+              method: 'PATCH',
+              body: { points_earned: expectedPoints }
+            });
+          }
+        } catch {}
+
+        try {
+          const uRows = await safeSelect(
+            `users?id=eq.${encodeURIComponent(payload.id)}&select=id,points`,
+            []
+          );
+          const u = uRows[0];
+          if (u) {
+            const adjustedPoints = Math.max(0, Number(u.points || 0) + diffPoints);
+            await sbFrom(`users?id=eq.${encodeURIComponent(payload.id)}`, {
+              method: 'PATCH',
+              body: { points: adjustedPoints }
+            });
+            if (currentUser?.id === payload.id) {
+              saveSession({ ...currentUser, points: adjustedPoints });
+            }
+          }
+        } catch {}
+
+        try {
+          await sbFrom('point_moves', {
+            method: 'POST',
+            body: {
+              user_id: payload.id,
+              reason: `Ajuste costeo (${rate} pts/$${unitDollars})`,
+              points: diffPoints
+            }
+          });
+        } catch {}
+      } else if (currentUser?.id === payload.id && row?.new_points !== undefined) {
         saveSession({ ...currentUser, points: Number(row.new_points) });
       }
-      return { ok: true, ...row };
+
+      return { ok: true, ...row, points_earned: expectedPoints };
+    }
+
+    case 'void': {
+      const purchaseId = payload.id;
+      if (!purchaseId) throw new Error('Falta el ID de la compra.');
+
+      try {
+        const rpcRes = await sbRpc('void_purchase', { p_purchase_id: purchaseId });
+        const row = Array.isArray(rpcRes) ? rpcRes[0] : rpcRes;
+        if (row && (row.ok === true || row.voided === true || row.new_points !== undefined)) {
+          if (currentUser?.id && row.user_id === currentUser.id && row.new_points !== undefined) {
+            saveSession({ ...currentUser, points: Number(row.new_points) });
+          }
+          return { ok: true, ...row };
+        }
+      } catch {
+        // Respaldo REST si no existe el RPC o no aplica
+      }
+
+      const rows = await safeSelect(
+        `purchases?id=eq.${encodeURIComponent(purchaseId)}&select=id,user_id,amount_cents,points_earned,voided`,
+        []
+      );
+      const p = rows[0];
+      if (!p) throw new Error('Compra no encontrada.');
+      if (p.voided) return { ok: true, alreadyVoided: true };
+
+      await sbFrom(`purchases?id=eq.${encodeURIComponent(purchaseId)}`, {
+        method: 'PATCH',
+        body: { voided: true }
+      });
+
+      const ptsToRevert = Number(p.points_earned || 0);
+      const centsToRevert = Number(p.amount_cents || 0);
+
+      if (p.user_id) {
+        const uRows = await safeSelect(
+          `users?id=eq.${encodeURIComponent(p.user_id)}&select=id,points,spend_cents`,
+          []
+        );
+        const u = uRows[0];
+        if (u) {
+          const nextPoints = Math.max(0, Number(u.points || 0) - ptsToRevert);
+          const nextSpend = Math.max(0, Number(u.spend_cents || 0) - centsToRevert);
+          await sbFrom(`users?id=eq.${encodeURIComponent(p.user_id)}`, {
+            method: 'PATCH',
+            body: { points: nextPoints, spend_cents: nextSpend }
+          });
+          if (currentUser?.id === p.user_id) {
+            saveSession({ ...currentUser, points: nextPoints });
+          }
+        }
+
+        try {
+          await sbFrom('point_moves', {
+            method: 'POST',
+            body: {
+              user_id: p.user_id,
+              reason: `Anulación de compra ($${(centsToRevert / 100).toFixed(2)})`,
+              points: -Math.abs(ptsToRevert)
+            }
+          });
+        } catch {}
+      }
+
+      return { ok: true };
     }
 
     case 'rate': {
@@ -652,7 +772,6 @@ async function api(action, payload = {}) {
             if (row && (row.new_points !== undefined || row.points_earned !== undefined)) {
               rpcOk = true;
               purchaseRecorded = true;
-              if (row.points_earned !== undefined) pointsAwarded = Number(row.points_earned);
               if (currentUser?.id === order.user_id && row.new_points !== undefined) {
                 saveSession({ ...currentUser, points: Number(row.new_points) });
               }
@@ -910,7 +1029,6 @@ async function api(action, payload = {}) {
     case 'level':
     case 'promo':
     case 'togglePromo':
-    case 'void':
     case 'bonus':
     case 'resetPassword':
     case 'reset':
