@@ -3,6 +3,7 @@ const SUPABASE_KEY = 'sb_publishable_Gl3BcvT1vcHVGWcceHmYqQ_3KucTxOU';
 const SESSION_KEY = 'grace_session_user';
 const CARD_PREFS_PREFIX = 'grace_card_prefs_';
 const RATE_STORAGE_KEY = 'grace_points_rate';
+const RATE_UNIT_STORAGE_KEY = 'grace_points_unit_dollars';
 const FALLBACK_WA_PHONE = '584120614939';
 
 const DEFAULT_MENU = [
@@ -41,22 +42,29 @@ function saveSession(u) {
   else sessionStorage.removeItem(SESSION_KEY);
 }
 
-function loadSavedRate() {
+function loadSavedRateConfig() {
+  let points = null;
+  let unitDollars = null;
   try {
-    const raw = localStorage.getItem(RATE_STORAGE_KEY);
-    const num = Number(raw);
-    return Number.isFinite(num) && num > 0 ? num : null;
-  } catch {
-    return null;
-  }
+    const p = Number(localStorage.getItem(RATE_STORAGE_KEY));
+    const u = Number(localStorage.getItem(RATE_UNIT_STORAGE_KEY));
+    if (Number.isFinite(p) && p > 0) points = p;
+    if (Number.isFinite(u) && u > 0) unitDollars = u;
+  } catch {}
+  return { points, unitDollars };
 }
 
-function saveRateLocally(rate) {
-  const num = Number(rate);
-  if (!Number.isFinite(num) || num <= 0) return;
+function saveRateConfigLocally(points, unitDollars) {
   try {
-    localStorage.setItem(RATE_STORAGE_KEY, String(num));
+    if (Number.isFinite(points) && points > 0) localStorage.setItem(RATE_STORAGE_KEY, String(points));
+    if (Number.isFinite(unitDollars) && unitDollars > 0) localStorage.setItem(RATE_UNIT_STORAGE_KEY, String(unitDollars));
   } catch {}
+}
+
+function calcPointsForCents(cents, pointsPerUnit = 10, unitDollars = 1) {
+  const safePts = Number(pointsPerUnit) > 0 ? Number(pointsPerUnit) : 10;
+  const safeUnit = Number(unitDollars) > 0 ? Number(unitDollars) : 1;
+  return Math.max(0, Math.round(((Number(cents || 0) / 100) / safeUnit) * safePts));
 }
 
 function loadCardPrefs(userId) {
@@ -92,19 +100,26 @@ function normalizeSettingsRow(row = {}) {
   const businessName = row.business_name ?? row.nombre_de_la_empresa ?? 'GRACE Snacks';
   const rawPhone = row.delivery_phone ?? row['teléfono de entrega'] ?? row.telefono_de_entrega ?? FALLBACK_WA_PHONE;
   const alertsMuted = row.alerts_muted ?? row.alertas_silenciadas ?? false;
+  const savedRate = loadSavedRateConfig();
   const rawRate = row.points_per_dollar ?? row.puntos_por_dolar;
   const parsedRate = Number(rawRate);
-  const localRate = loadSavedRate();
   const pointsPerDollar = Number.isFinite(parsedRate) && parsedRate > 0
     ? parsedRate
-    : (localRate ?? 10);
+    : (savedRate.points ?? 10);
+
+  const rawUnit = row.points_unit_dollars ?? row.unidad_dolar_puntos;
+  const parsedUnit = Number(rawUnit);
+  const pointsUnitDollars = Number.isFinite(parsedUnit) && parsedUnit > 0
+    ? parsedUnit
+    : (savedRate.unitDollars ?? 1);
 
   return {
     id: row.id ?? 1,
     business_name: String(businessName || 'GRACE Snacks'),
     delivery_phone: normalizePhone(rawPhone) || FALLBACK_WA_PHONE,
     alerts_muted: Boolean(alertsMuted),
-    points_per_dollar: pointsPerDollar
+    points_per_dollar: pointsPerDollar,
+    points_unit_dollars: pointsUnitDollars
   };
 }
 
@@ -177,9 +192,15 @@ async function fetchStoreSettingsOnce(force = false) {
 
   settingsInflight = (async () => {
     let rows = await safeSelect(
-      'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar',
+      'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar,points_unit_dollars',
       []
     );
+    if (!rows.length) {
+      rows = await safeSelect(
+        'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted,points_per_dollar',
+        []
+      );
+    }
     if (!rows.length) {
       rows = await safeSelect(
         'store_settings?id=eq.1&select=id,business_name,delivery_phone,alerts_muted',
@@ -207,6 +228,7 @@ async function patchStoreSettingsSafe(patch) {
     if (patch.delivery_phone !== undefined) esPatch['teléfono de entrega'] = patch.delivery_phone;
     if (patch.alerts_muted !== undefined) esPatch.alertas_silenciadas = patch.alerts_muted;
     if (patch.points_per_dollar !== undefined) esPatch.puntos_por_dolar = patch.points_per_dollar;
+    if (patch.points_unit_dollars !== undefined) esPatch.unidad_dolar_puntos = patch.points_unit_dollars;
     if (Object.keys(esPatch).length) await sbFrom('store_settings?id=eq.1', { method: 'PATCH', body: esPatch });
   }
 }
@@ -314,7 +336,9 @@ async function api(action, payload = {}) {
       if (typeof payload.alerts_muted === 'boolean') patch.alerts_muted = payload.alerts_muted;
       if (payload.rate !== undefined && Number.isFinite(Number(payload.rate)) && Number(payload.rate) > 0) {
         patch.points_per_dollar = Number(payload.rate);
-        saveRateLocally(patch.points_per_dollar);
+        const unit = Number(payload.unitDollars ?? payload.dollars ?? loadSavedRateConfig().unitDollars ?? 1);
+        patch.points_unit_dollars = unit > 0 ? unit : 1;
+        saveRateConfigLocally(patch.points_per_dollar, patch.points_unit_dollars);
       }
 
       if (Object.keys(patch).length > 0) {
@@ -341,6 +365,7 @@ async function api(action, payload = {}) {
         deliveryPhone: phone,
         alertsMuted: Boolean(fresh.alerts_muted),
         rate: Number(fresh.points_per_dollar ?? 10),
+        rateUnitDollars: Number(fresh.points_unit_dollars ?? 1),
         levels: DEFAULT_LEVELS,
         rewards: mapRewardRows(rewardRows),
         promos: []
@@ -386,10 +411,12 @@ async function api(action, payload = {}) {
       ]);
 
       const rate = Number(settings.points_per_dollar ?? 10);
+      const unitDollars = Number(settings.points_unit_dollars ?? 1);
       const usersById = new Map(users.map(u => [String(u.id), u]));
       const totalRevenueCents = users.reduce((s, u) => s + Number(u.spend_cents || 0), 0);
       const totalPoints = users.reduce((s, u) => s + Number(u.points || 0), 0);
-      const liabilityCents = totalPoints * 10;
+      const valuePerPointCents = (unitDollars * 100) / Math.max(1, rate);
+      const liabilityCents = Math.round(totalPoints * valuePerPointCents);
 
       const deliveries = orders.map((o, i) => ({
         id: o.id ?? i + 1,
@@ -408,7 +435,7 @@ async function api(action, payload = {}) {
         .filter(o => o.status === 'sent' || o.status === 'sent_to_whatsapp')
         .map(o => {
           const cents = computeOrderTotalCents(o);
-          const pts = Math.round((cents / 100) * rate);
+          const pts = calcPointsForCents(cents, rate, unitDollars);
           return {
             id: o.id,
             date: (o.created_at || '').slice(0, 10) || 'Hoy',
@@ -494,18 +521,25 @@ async function api(action, payload = {}) {
     }
 
     case 'rate': {
-      const nextRate = Number(payload.rate);
+      const nextRate = Number(payload.rate ?? payload.points);
+      const nextUnit = Number(payload.unitDollars ?? payload.dollars ?? 1);
       if (!Number.isFinite(nextRate) || nextRate <= 0) {
-        throw new Error('Ingresa una tasa de puntos válida mayor a 0.');
+        throw new Error('Ingresa una cantidad de puntos válida mayor a 0.');
       }
-      saveRateLocally(nextRate);
+      if (!Number.isFinite(nextUnit) || nextUnit <= 0) {
+        throw new Error('Ingresa un monto en $ válido mayor a 0.');
+      }
+      saveRateConfigLocally(nextRate, nextUnit);
       try {
-        await patchStoreSettingsSafe({ points_per_dollar: nextRate });
+        await patchStoreSettingsSafe({
+          points_per_dollar: nextRate,
+          points_unit_dollars: nextUnit
+        });
       } catch {
         // Mantiene guardado local si la columna/RLS aún no está configurada en Supabase
       }
       invalidateSettingsCache();
-      return { ok: true, rate: nextRate };
+      return { ok: true, rate: nextRate, unitDollars: nextUnit };
     }
 
     case 'reward': {
@@ -603,7 +637,8 @@ async function api(action, payload = {}) {
         const totalCents = computeOrderTotalCents(order);
         const settings = await fetchStoreSettingsOnce(false);
         const rate = Number(settings.points_per_dollar ?? 10);
-        pointsAwarded = Math.max(0, Math.round((totalCents / 100) * rate));
+        const unitDollars = Number(settings.points_unit_dollars ?? 1);
+        pointsAwarded = calcPointsForCents(totalCents, rate, unitDollars);
 
         if (order.user_id && totalCents > 0) {
           let rpcOk = false;
