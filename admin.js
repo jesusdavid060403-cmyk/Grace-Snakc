@@ -11,6 +11,17 @@ const admin = (() => {
     { tab: 'Reportes', selector: 'main', title: 'Reporte PDF de ventas', body: 'Exporta o imprime en PDF el detalle de ventas realizadas y puntos generados.' }
   ];
 
+  function createShortIdMap(ids = []) {
+    const map = new Map();
+    let n = 1;
+    for (const id of ids) {
+      const key = String(id ?? '');
+      if (!key || map.has(key)) continue;
+      map.set(key, n++);
+    }
+    return id => map.get(String(id ?? '')) ?? id;
+  }
+
   function donutSvg(revenueCents, liabilityCents) {
     const r = 46, c = 2 * Math.PI * r;
     const total = Math.max(1, revenueCents + liabilityCents);
@@ -136,24 +147,49 @@ const admin = (() => {
     if (activeTab === 'Dashboard') {
       const d = await api('dashboard');
       const f = d.finance || { revenueCents: 0, liabilityCents: 0, clientBreakdown: [] };
-      const clientTable = table(['Cliente', 'Compras ($)', 'Puntos actuales'], (f.clientBreakdown || []).map(x => [esc(x.name), money(x.spendCents), x.points]));
+      const sortedBreakdown = [...(f.clientBreakdown || [])].sort((a, b) => {
+        const spendDiff = Number(b.spendCents || 0) - Number(a.spendCents || 0);
+        if (spendDiff !== 0) return spendDiff;
+        const ptsDiff = Number(b.points || 0) - Number(a.points || 0);
+        if (ptsDiff !== 0) return ptsDiff;
+        return String(a.name || '').localeCompare(String(b.name || ''), 'es', { sensitivity: 'base' });
+      });
+      const clientTable = table(
+        ['Cliente', 'Compras ($)', 'Puntos actuales'],
+        sortedBreakdown.map(x => [esc(x.name), money(x.spendCents), x.points])
+      );
       html = banner +
         `<div class="grid">${Object.entries(d.stats || {}).map(([k, v]) => card(k, `<div class="big">${v}</div>`)).join('')}</div>` +
         `<div class="stats-split">${card('Caja vs. puntos pendientes', donutSvg(f.revenueCents || 0, f.liabilityCents || 0))}${card('Puntos por cliente vs. compras', clientTable)}</div>` +
         card('Actividad reciente', table(['Fecha', 'Cliente', 'Motivo', 'Puntos'], (d.activity || []).map(m => [m.date, esc(m.name), esc(m.reason), m.points])));
     } else if (activeTab === 'Reportes') {
       const d = await api('dashboard');
-      const rows = (d.salesReport || []).map(x => [`#${x.id}`, x.date, esc(x.client), money(x.cents), x.points, x.status]);
+      const sales = d.salesReport || [];
+      const shortSaleId = createShortIdMap([...sales].reverse().map(x => x.id));
+      const rows = sales.map(x => [
+        `#${shortSaleId(x.id)}`,
+        x.date,
+        esc(x.client),
+        money(x.cents),
+        x.points,
+        x.status
+      ]);
       html = card('Reporte de ventas realizadas (PDF)', `<p class="no-print">Usa el botón para guardar o imprimir este reporte en PDF.</p>` +
         `<div class="no-print">${btn('printPdf', 'Imprimir / Guardar PDF')}</div>` +
         table(['Venta', 'Fecha', 'Cliente', 'Importe', 'Puntos', 'Estado'], rows));
     } else if (activeTab === 'Clientes' && selected) {
       const s = await api('client', { id: selected });
+      const validPurchases = (s.purchases || []).filter(p => !p.voided);
+      const shortPurchaseId = createShortIdMap([...validPurchases].reverse().map(p => p.id));
+      const voidButtons = validPurchases
+        .map(p => btn('void', `#${shortPurchaseId(p.id)} · ${money(p.cents)}`, p.id, 's'))
+        .join('') || 'Nada que anular';
+
       html = btn('back', '← Volver', '', 's') +
         card(esc(s.name), `<p>${esc(s.phone)}</p><div class="big">${s.balance} pts</div>${progress(s)}<p>${btn('buy', 'Registrar compra')}${btn('bonus', 'Bonificar', '', 's')}${btn('pass', 'Restablecer contraseña', '', 's')}</p>`) +
         qrCard(s.id || selected, s.name) +
         card('Canjear', (c.rewards || []).filter(r => r.active && r.stock > 0).map(r => btn('give', `${esc(r.name)} (${r.cost})`, r.id, 's')).join('')) +
-        card('Anular compra', (s.purchases || []).filter(p => !p.voided).map(p => btn('void', `#${p.id} · ${money(p.cents)}`, p.id, 's')).join('') || 'Nada que anular') +
+        card('Anular compra', voidButtons) +
         activity(s);
     } else if (activeTab === 'Clientes') {
       const list = await api('clients', { q: query });
