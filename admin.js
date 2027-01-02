@@ -1,5 +1,5 @@
 const admin = (() => {
-  const tabs = ['Dashboard', 'Clientes', 'Deliveries', 'Campañas', 'Reportes', 'Niveles', 'Recompensas', 'Promociones', 'Datos'];
+  const tabs = ['Dashboard', 'Clientes', 'Deliveries', 'Campañas', 'Reportes', 'Niveles', 'Recompensas', 'Datos'];
   let selected = null, query = '';
   const clear = () => { selected = null; };
   const openClient = id => { selected = id || null; };
@@ -67,8 +67,9 @@ const admin = (() => {
     const c = await api('config');
     const alerts = await api('alertsSummary');
     const rawBadges = alerts?.badges || {};
+    const { Promociones: _ignoredPromoBadge, ...cleanBadges } = rawBadges;
     const badges = {
-      ...rawBadges,
+      ...cleanBadges,
       Dashboard: { count: 0 },
       Clientes: { count: 0 }
     };
@@ -110,8 +111,6 @@ const admin = (() => {
       ),
       reward: id => edit('reward', 'Recompensa', { name: 'Nombre', info: 'Descripción', cost: 'Puntos', stock: 'Disponibles', active: 'Activa (1 sí, 0 no)' }, (c.rewards || []).find(x => x.id == id) || { active: 1 }),
       toggleReward: async id => { await api('toggleReward', { id }); toast('Estado de recompensa actualizado ✔'); await redraw(); },
-      promo: id => edit('promo', 'Promoción', { name: 'Nombre', kind: 'multiplier o bonus', value: 'Valor', start: 'Desde (AAAA-MM-DD)', finish: 'Hasta (AAAA-MM-DD)', active: 'Activa (1 sí, 0 no)' }, (c.promos || []).find(x => x.id == id) || { kind: 'multiplier', value: 2, active: 1 }),
-      togglePromo: async id => { await api('togglePromo', { id }); toast('Estado de promoción actualizado ✔'); await redraw(); },
       resetTemplate: async () => { await api('resetCampaignTemplate'); toast('Mensaje predeterminado restaurado ✔'); await redraw(); },
       enqueueToday: async () => {
         const res = await api('enqueueCampaignToday');
@@ -268,12 +267,6 @@ const admin = (() => {
         card('Catálogo', table(['Nombre', 'Puntos', 'Stock', 'Estado', 'Acciones'], (c.rewards || []).map(r => [
           esc(r.name), r.cost, r.stock, r.active ? 'Activa' : 'Pausada',
           btn('reward', 'Editar', r.id, 's') + btn('toggleReward', r.active ? 'Quitar' : 'Poner', r.id, 's')
-        ])));
-    } else if (activeTab === 'Promociones') {
-      html = btn('promo', '+ Nueva') +
-        card('Promociones', table(['Nombre', 'Tipo', 'Vigencia', 'Estado', 'Acciones'], (c.promos || []).map(p => [
-          esc(p.name), `${p.kind} ${p.value}`, `${p.start} a ${p.finish}`, p.active ? 'Activa' : 'Pausada',
-          btn('promo', 'Editar', p.id, 's') + btn('togglePromo', p.active ? 'Quitar' : 'Poner', p.id, 's')
         ])));
     } else {
       html = card('Teléfono de delivery (WhatsApp)', `<form id="deliveryPhoneForm">
